@@ -1,0 +1,7 @@
+name = "seemytrain"
+compatibility_date = "2026-01-01"
+pages_build_output_dir = "dist"
+
+# Optional free environment variables (set via Cloudflare Dashboard or wrangler secret put):
+# RAILRADAR_API_KEY = ""   # Optional free tier key from railradar.in
+# INDIANRAIL_API_KEY = ""  # Optional free tier key from indianrailapi.com
