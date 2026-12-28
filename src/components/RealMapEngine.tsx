@@ -297,6 +297,7 @@ function buildMapStyle(mode: MapStyleMode, showBuildings3D: boolean): StyleSpeci
     glyphs: 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf',
     sources,
     layers,
+    terrain: { source: 'terrain-dem', exaggeration: 1.0 },
   };
 }
 
@@ -562,10 +563,7 @@ export function RealMapEngine({
     const attachDynamicLayers = () => {
       addTrainIcons(map);
 
-      // Enable true 1:1 3D DEM terrain + atmospheric horizon sky!
-      if (map.getSource('terrain-dem')) {
-        map.setTerrain({ source: 'terrain-dem', exaggeration: 1.0 });
-      }
+      // Atmospheric horizon sky!
       try {
         map.setSky({
           'sky-color': mapStyle === 'radar' ? '#040b1f' : '#2b6cb0',
@@ -788,7 +786,7 @@ export function RealMapEngine({
       isFirstStyleRef.current = false;
       return;
     }
-    map.setStyle(buildMapStyle(mapStyle, showBuildings3D));
+    map.setStyle(buildMapStyle(mapStyle, showBuildings3D), { diff: false });
   }, [mapStyle, showBuildings3D]);
 
   // Push GeoJSON updates cleanly after style load
@@ -838,12 +836,12 @@ export function RealMapEngine({
         };
 
     const preset: Record<Exclude<CameraMode, 'map'>, { zoom: number; pitch: number; bearingOffset: number }> = {
-      chase: { zoom: 16.9, pitch: 60, bearingOffset: 24 },
-      front: { zoom: 17.8, pitch: 70, bearingOffset: 0 },
-      side: { zoom: 16.8, pitch: 58, bearingOffset: 78 },
-      orbit: { zoom: 16.7, pitch: 58, bearingOffset: 30 },
-      aerial: { zoom: 15.5, pitch: 40, bearingOffset: 18 },
-      closeup: { zoom: 17.9, pitch: 56, bearingOffset: 44 },
+      chase: { zoom: 17.3, pitch: 62, bearingOffset: 24 },
+      front: { zoom: 18.2, pitch: 72, bearingOffset: 0 },
+      side: { zoom: 17.3, pitch: 60, bearingOffset: 76 },
+      orbit: { zoom: 17.1, pitch: 60, bearingOffset: 30 },
+      aerial: { zoom: 15.8, pitch: 42, bearingOffset: 18 },
+      closeup: { zoom: 18.1, pitch: 58, bearingOffset: 42 },
     };
 
     const cfg = preset[cameraMode];

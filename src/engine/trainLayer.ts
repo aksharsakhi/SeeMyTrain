@@ -27,28 +27,24 @@ export const LOCO_LENGTH_M = 20.5;
 export const COACH_LENGTH_M = 23.2;
 export const COUPLER_GAP_M = 0.7;
 
-const BOGIE_MAT = new THREE.MeshStandardMaterial({
+const BOGIE_MAT = new THREE.MeshLambertMaterial({
   color: '#1e293b',
-  metalness: 0.65,
-  roughness: 0.45,
+  side: THREE.DoubleSide,
 });
 
-const WHEEL_MAT = new THREE.MeshStandardMaterial({
+const WHEEL_MAT = new THREE.MeshLambertMaterial({
   color: '#cbd5e1',
-  metalness: 0.9,
-  roughness: 0.22,
+  side: THREE.DoubleSide,
 });
 
-const GLASS_MAT = new THREE.MeshStandardMaterial({
-  color: '#09152a',
-  metalness: 0.95,
-  roughness: 0.08,
+const GLASS_MAT = new THREE.MeshBasicMaterial({
+  color: '#0c1b33',
+  side: THREE.DoubleSide,
 });
 
-const METAL_MAT = new THREE.MeshStandardMaterial({
+const METAL_MAT = new THREE.MeshLambertMaterial({
   color: '#64748b',
-  metalness: 0.72,
-  roughness: 0.35,
+  side: THREE.DoubleSide,
 });
 
 function disableFrustumCulling(root: THREE.Object3D) {
@@ -97,10 +93,9 @@ function addBogie(parent: THREE.Group, zOffset: number) {
 function addPantograph(parent: THREE.Group, yBase: number, zOffset: number) {
   const p = new THREE.Group();
   p.position.set(0, yBase, zOffset);
-  const copper = new THREE.MeshStandardMaterial({
+  const copper = new THREE.MeshBasicMaterial({
     color: '#ea580c',
-    metalness: 0.72,
-    roughness: 0.3,
+    side: THREE.DoubleSide,
   });
   const base = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.18, 1.55), METAL_MAT);
   p.add(base);
@@ -138,20 +133,17 @@ function buildLocoUnit(
   group.add(shadow);
 
   const sideTex = createLocoTexture(category, trainNo);
-  const sideMat = new THREE.MeshStandardMaterial({
+  const sideMat = new THREE.MeshBasicMaterial({
     map: sideTex,
-    roughness: 0.3,
-    metalness: 0.22,
+    side: THREE.DoubleSide,
   });
-  const frontMat = new THREE.MeshStandardMaterial({
+  const frontMat = new THREE.MeshBasicMaterial({
     color: liv.locoBodyHex,
-    roughness: 0.28,
-    metalness: 0.2,
+    side: THREE.DoubleSide,
   });
-  const roofMat = new THREE.MeshStandardMaterial({
+  const roofMat = new THREE.MeshBasicMaterial({
     color: liv.roofHex,
-    roughness: 0.42,
-    metalness: 0.3,
+    side: THREE.DoubleSide,
   });
 
   const bodyLen = liv.isBullet ? LOCO_LENGTH_M - 4.4 : LOCO_LENGTH_M;
@@ -204,7 +196,7 @@ function buildLocoUnit(
     // Saffron aerodynamic nose band
     const stripe = new THREE.Mesh(
       new THREE.BoxGeometry(w + 0.06, 0.28, 3.7),
-      new THREE.MeshStandardMaterial({ color: '#f97316', roughness: 0.28 }),
+      new THREE.MeshBasicMaterial({ color: '#f97316', side: THREE.DoubleSide }),
     );
     stripe.position.set(0, 1.65, LOCO_LENGTH_M / 2 - 2.5);
     group.add(stripe);
@@ -220,7 +212,7 @@ function buildLocoUnit(
     const fz = LOCO_LENGTH_M / 2;
     const belt = new THREE.Mesh(
       new THREE.BoxGeometry(w + 0.08, 0.68, 0.2),
-      new THREE.MeshStandardMaterial({ color: liv.locoStripeHex, roughness: 0.32 }),
+      new THREE.MeshBasicMaterial({ color: liv.locoStripeHex, side: THREE.DoubleSide }),
     );
     belt.position.set(0, 1.72, fz + 0.02);
     group.add(belt);
@@ -315,23 +307,17 @@ function buildCoachUnit(
   const sideTex = createCoachTexture(category, coachCode, trainNo, false);
   const emTex = createCoachTexture(category, coachCode, trainNo, true);
 
-  const sideMat = new THREE.MeshStandardMaterial({
+  const sideMat = new THREE.MeshBasicMaterial({
     map: sideTex,
-    emissive: new THREE.Color(liv.glowColor),
-    emissiveMap: emTex,
-    emissiveIntensity: 0.65,
-    roughness: 0.34,
-    metalness: 0.22,
+    side: THREE.DoubleSide,
   });
-  const endMat = new THREE.MeshStandardMaterial({
+  const endMat = new THREE.MeshLambertMaterial({
     color: liv.bodyHex,
-    roughness: 0.4,
-    metalness: 0.18,
+    side: THREE.DoubleSide,
   });
-  const roofMat = new THREE.MeshStandardMaterial({
+  const roofMat = new THREE.MeshBasicMaterial({
     color: liv.roofHex,
-    roughness: 0.45,
-    metalness: 0.28,
+    side: THREE.DoubleSide,
   });
 
   const body = new THREE.Mesh(
@@ -451,13 +437,14 @@ export function createRealTrainCustomLayer(id = 'seemytrain-3d-rake'): RealTrain
       camera = new THREE.Camera();
       shadowTex = createGroundShadowTexture();
 
-      // Rich 3-point sunlight + sky bounce + rim fill for crisp 3D depth!
-      hemiLight = new THREE.HemisphereLight('#f0f9ff', '#475569', isNight ? 1.0 : 1.75);
-      dirLight = new THREE.DirectionalLight(isNight ? '#bae6fd' : '#fffaf0', isNight ? 1.15 : 2.35);
-      dirLight.position.set(120, 220, 140);
-      fillLight = new THREE.DirectionalLight('#93c5fd', isNight ? 0.55 : 0.9);
-      fillLight.position.set(-140, 80, -100);
-      scene.add(hemiLight, dirLight, fillLight);
+      // Rich balanced daylight + sky bounce + rim fill (zero dark silhouettes!)
+      const ambient = new THREE.AmbientLight('#ffffff', isNight ? 0.85 : 1.35);
+      hemiLight = new THREE.HemisphereLight('#ffffff', '#94a3b8', isNight ? 0.9 : 1.15);
+      dirLight = new THREE.DirectionalLight(isNight ? '#bae6fd' : '#fffaf0', isNight ? 1.0 : 1.55);
+      dirLight.position.set(160, 220, 120);
+      fillLight = new THREE.DirectionalLight('#e0f2fe', isNight ? 0.6 : 0.95);
+      fillLight.position.set(-160, 140, -120);
+      scene.add(ambient, hemiLight, dirLight, fillLight);
 
       // Tesla FSD 360° ground awareness rings locked around locomotive at (0,0,0)
       radarRingGroup = new THREE.Group();
@@ -500,8 +487,8 @@ export function createRealTrainCustomLayer(id = 'seemytrain-3d-rake'): RealTrain
         antialias: true,
       });
       renderer.autoClear = false;
-      renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.18;
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      renderer.toneMapping = THREE.NoToneMapping;
 
       if (pendingConfig) {
         rebuildTrain(pendingConfig.trainNo, pendingConfig.category, pendingConfig.coachCodes);
@@ -537,8 +524,10 @@ export function createRealTrainCustomLayer(id = 'seemytrain-3d-rake'): RealTrain
         0, 0, 0, 1,
       );
 
-      // Combine MapLibre v5 Web Mercator [0..1] MVP matrix with local 1:1 metric origin!
-      mvpMat.fromArray(options.modelViewProjectionMatrix as unknown as number[]);
+      // MapLibre GL v5: defaultProjectionData.mainMatrix projects Web Mercator [0..1, 0..1] + altitude meters!
+      const mercMatrix =
+        options.defaultProjectionData?.mainMatrix ?? options.modelViewProjectionMatrix;
+      mvpMat.fromArray(mercMatrix as unknown as number[]);
       camera.projectionMatrix.copy(mvpMat).multiply(originMat);
       camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
 
@@ -569,7 +558,10 @@ export function createRealTrainCustomLayer(id = 'seemytrain-3d-rake'): RealTrain
         }
       }
 
+      // Ensure MapLibre's GL texture upload flags don't darken/flip Three.js canvas textures
       renderer.resetState();
+      _gl.pixelStorei(_gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      _gl.pixelStorei(_gl.UNPACK_FLIP_Y_WEBGL, true);
       renderer.render(scene, camera);
 
       if (radarVisible) {
