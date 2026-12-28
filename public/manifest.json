@@ -2,13 +2,13 @@
   "name": "SeeMyTrain — 3D Live Train Tracker",
   "short_name": "SeeMyTrain",
   "description": "Immersive 360° 3D live train tracker for Indian Railways.",
-  "start_url": "/",
+  "start_url": ".",
   "display": "standalone",
   "background_color": "#070d1a",
   "theme_color": "#070d1a",
   "icons": [
     {
-      "src": "/favicon.svg",
+      "src": "./favicon.svg",
       "sizes": "any",
       "type": "image/svg+xml"
     }
