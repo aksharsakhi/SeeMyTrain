@@ -15,7 +15,6 @@ export interface TrainLivery {
   roofHex: string;
   locoBodyHex: string;
   locoStripeHex: string;
-  windowTint: string;
   glowColor: string;
   isBullet: boolean;
 }
@@ -30,20 +29,18 @@ export function getTrainLivery(category: TrainClassGroup): TrainLivery {
         roofHex: '#cbd5e1',
         locoBodyHex: '#f8fafc',
         locoStripeHex: '#f97316',
-        windowTint: '#0f172a',
         glowColor: '#fde68a',
         isBullet: true,
       };
     case 'rajdhani':
       return {
-        bodyHex: '#a61c2b',
-        stripeHex: '#dfe6ee',
-        accentHex: '#f59e0b',
-        roofHex: '#4b5563',
-        locoBodyHex: '#eef2f6',
-        locoStripeHex: '#b91c1c',
-        windowTint: '#0c1628',
-        glowColor: '#ffedd5',
+        bodyHex: '#c81e2f',
+        stripeHex: '#e2e8f0',
+        accentHex: '#fbbf24',
+        roofHex: '#64748b',
+        locoBodyHex: '#f8fafc',
+        locoStripeHex: '#c81e2f',
+        glowColor: '#fef3c7',
         isBullet: false,
       };
     case 'shatabdi':
@@ -52,9 +49,8 @@ export function getTrainLivery(category: TrainClassGroup): TrainLivery {
         stripeHex: '#1d4ed8',
         accentHex: '#f59e0b',
         roofHex: '#64748b',
-        locoBodyHex: '#f1f5f9',
+        locoBodyHex: '#f8fafc',
         locoStripeHex: '#1d4ed8',
-        windowTint: '#0b1629',
         glowColor: '#fef3c7',
         isBullet: false,
       };
@@ -66,265 +62,204 @@ export function getTrainLivery(category: TrainClassGroup): TrainLivery {
         roofHex: '#64748b',
         locoBodyHex: '#f1f0f7',
         locoStripeHex: '#6d28d9',
-        windowTint: '#0f172a',
         glowColor: '#fef9c3',
         isBullet: false,
       };
     case 'passenger':
       return {
-        bodyHex: '#1e3a8a',
+        bodyHex: '#1d4ed8',
         stripeHex: '#93c5fd',
         accentHex: '#facc15',
         roofHex: '#475569',
-        locoBodyHex: '#eef2f6',
-        locoStripeHex: '#b91c1c',
-        windowTint: '#091120',
+        locoBodyHex: '#f8fafc',
+        locoStripeHex: '#c81e2f',
         glowColor: '#fde68a',
         isBullet: false,
       };
     case 'special':
       return {
-        bodyHex: '#9a3412',
+        bodyHex: '#c2410c',
         stripeHex: '#e2e8f0',
         accentHex: '#facc15',
-        roofHex: '#4b5563',
-        locoBodyHex: '#eef2f6',
+        roofHex: '#64748b',
+        locoBodyHex: '#f8fafc',
         locoStripeHex: '#c2410c',
-        windowTint: '#0c1628',
         glowColor: '#ffedd5',
         isBullet: false,
       };
     default:
-      // Superfast / Express iconic LHB crimson & metallic grey
       return {
-        bodyHex: '#9e1c2b',
-        stripeHex: '#cfd8e3',
+        bodyHex: '#b91c2c',
+        stripeHex: '#e2e8f0',
         accentHex: '#38bdf8',
-        roofHex: '#4f5b6b',
-        locoBodyHex: '#eef2f6',
+        roofHex: '#5c6b7e',
+        locoBodyHex: '#f8fafc',
         locoStripeHex: '#c81e2f',
-        windowTint: '#0b1629',
         glowColor: '#fde68a',
         isBullet: false,
       };
   }
 }
 
+/** Crisp 512x160 procedural locomotive livery (4× less VRAM than 1024x320, ultra fast on phones) */
 export function createLocoTexture(category: TrainClassGroup, trainNo: string): THREE.CanvasTexture {
-  const [c, ctx] = makeCanvas(1024, 320);
+  const [c, ctx] = makeCanvas(512, 160);
   const liv = getTrainLivery(category);
 
   if (liv.isBullet) {
-    // Vande Bharat metallic pearl white + continuous navy glass band + saffron accent
-    const bodyGrad = ctx.createLinearGradient(0, 0, 0, 320);
+    const bodyGrad = ctx.createLinearGradient(0, 0, 0, 160);
     bodyGrad.addColorStop(0, '#ffffff');
-    bodyGrad.addColorStop(0.55, '#eef2f7');
+    bodyGrad.addColorStop(0.6, '#eef2f7');
     bodyGrad.addColorStop(1, '#cfd8e3');
     ctx.fillStyle = bodyGrad;
-    ctx.fillRect(0, 0, 1024, 320);
+    ctx.fillRect(0, 0, 512, 160);
 
-    // Continuous aerodynamic window band
     ctx.fillStyle = '#091224';
-    ctx.fillRect(0, 62, 1024, 96);
-    // Warm subtle window panes inside band
+    ctx.fillRect(0, 32, 512, 48);
     for (let i = 0; i < 8; i++) {
-      const wx = 110 + i * 102;
-      const wg = ctx.createLinearGradient(0, 72, 0, 148);
-      wg.addColorStop(0, 'rgba(254, 243, 199, 0.92)');
-      wg.addColorStop(1, 'rgba(245, 158, 11, 0.72)');
-      ctx.fillStyle = wg;
-      ctx.fillRect(wx, 72, 82, 76);
-      // Mullion reflection
+      const wx = 55 + i * 51;
+      ctx.fillStyle = '#fde68a';
+      ctx.fillRect(wx, 37, 41, 38);
       ctx.fillStyle = 'rgba(15, 23, 42, 0.25)';
-      ctx.fillRect(wx, 72, 82, 18);
+      ctx.fillRect(wx, 37, 41, 9);
     }
 
-    // Navy & Saffron aerodynamic stripes
     ctx.fillStyle = '#0b2545';
-    ctx.fillRect(0, 170, 1024, 38);
+    ctx.fillRect(0, 86, 512, 20);
     ctx.fillStyle = '#f97316';
-    ctx.fillRect(0, 212, 1024, 22);
+    ctx.fillRect(0, 108, 512, 12);
     ctx.fillStyle = '#0284c7';
-    ctx.fillRect(0, 238, 1024, 12);
-    // Dark lower skirt fairing
+    ctx.fillRect(0, 122, 512, 6);
     ctx.fillStyle = '#1e293b';
-    ctx.fillRect(0, 260, 1024, 60);
+    ctx.fillRect(0, 132, 512, 28);
 
     ctx.fillStyle = '#f8fafc';
-    ctx.font = '800 26px Inter, system-ui, sans-serif';
+    ctx.font = '800 14px Inter, system-ui, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(`VANDE BHARAT EXPRESS  ·  ${trainNo}`, 512, 198);
+    ctx.fillText(`VANDE BHARAT · ${trainNo}`, 256, 101);
   } else {
-    // Authentic WAP-7 Indian Railways Electric Locomotive
-    const bg = ctx.createLinearGradient(0, 0, 0, 320);
-    bg.addColorStop(0, '#f8fafc');
+    const bg = ctx.createLinearGradient(0, 0, 0, 160);
+    bg.addColorStop(0, '#ffffff');
     bg.addColorStop(0.65, '#e8eef5');
     bg.addColorStop(1, '#cbd5e1');
     ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, 1024, 320);
+    ctx.fillRect(0, 0, 512, 160);
 
-    // Subtle horizontal body corrugations
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.05)';
-    for (let y = 12; y < 190; y += 16) {
-      ctx.fillRect(0, y, 1024, 2);
-    }
-
-    // Crimson WAP-7 signature waist belt + navy pinstripe
     ctx.fillStyle = liv.locoStripeHex;
-    ctx.fillRect(0, 194, 1024, 52);
+    ctx.fillRect(0, 96, 512, 26);
     ctx.fillStyle = '#1e3a8a';
-    ctx.fillRect(0, 246, 1024, 18);
+    ctx.fillRect(0, 122, 512, 9);
     ctx.fillStyle = '#334155';
-    ctx.fillRect(0, 264, 1024, 56);
+    ctx.fillRect(0, 132, 512, 28);
 
-    // Machine-room upper ventilation louvers
-    for (let x = 230; x < 790; x += 48) {
+    // Ventilation louvers
+    for (let x = 115; x < 395; x += 24) {
       ctx.fillStyle = '#475569';
-      ctx.fillRect(x, 38, 36, 46);
-      ctx.fillStyle = '#1e293b';
-      for (let ly = 44; ly < 80; ly += 8) {
-        ctx.fillRect(x + 4, ly, 28, 3);
-      }
+      ctx.fillRect(x, 19, 18, 22);
     }
 
-    // Left & right cab doors + windows
-    [68, 886].forEach((dx) => {
+    // Cab doors & windows
+    [34, 443].forEach((dx) => {
       ctx.strokeStyle = '#64748b';
-      ctx.lineWidth = 4;
-      ctx.strokeRect(dx, 56, 70, 198);
+      ctx.lineWidth = 2;
+      ctx.strokeRect(dx, 28, 35, 98);
       ctx.fillStyle = '#0f172a';
-      ctx.fillRect(dx + 14, 72, 42, 54);
-      ctx.fillStyle = 'rgba(148, 197, 255, 0.25)';
-      ctx.fillRect(dx + 18, 76, 14, 46);
-      // Chrome vertical handrail
-      ctx.fillStyle = '#94a3b8';
-      ctx.fillRect(dx - 8, 92, 4, 130);
+      ctx.fillRect(dx + 7, 36, 21, 27);
+    });
+    [77, 408].forEach((wx) => {
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(wx, 34, 27, 29);
     });
 
-    // Side cab windows
-    [154, 816].forEach((wx) => {
-      ctx.fillStyle = '#0f172a';
-      ctx.fillRect(wx, 68, 54, 58);
-    });
-
-    // Crisp authentic typography
     ctx.fillStyle = '#0f2952';
-    ctx.font = '900 50px Inter, system-ui, sans-serif';
+    ctx.font = '900 24px Inter, system-ui, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('INDIAN RAILWAYS', 512, 160);
+    ctx.fillText('INDIAN RAILWAYS', 256, 78);
 
-    // Loco number plate
-    ctx.fillStyle = '#f8fafc';
-    ctx.font = '700 28px "JetBrains Mono", monospace';
-    ctx.fillText(`WAP-7  ·  ${30200 + (parseInt(trainNo, 10) || 100) % 750}`, 512, 230);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '700 14px monospace';
+    ctx.fillText(`WAP-7 · ${trainNo}`, 256, 114);
   }
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
+  tex.anisotropy = 4;
   return tex;
 }
 
+/** Shared coach texture — ONE texture reused across all coaches of the train (10× faster & less VRAM!) */
 export function createCoachTexture(
   category: TrainClassGroup,
-  coachCode: string,
   trainNo: string,
-  emissive = false,
 ): THREE.CanvasTexture {
-  const [c, ctx] = makeCanvas(1024, 288);
+  const [c, ctx] = makeCanvas(512, 144);
   const liv = getTrainLivery(category);
 
-  if (!emissive) {
-    // Base paint with subtle vertical curvature shading
-    const grad = ctx.createLinearGradient(0, 0, 0, 288);
-    grad.addColorStop(0, liv.bodyHex);
-    grad.addColorStop(0.7, liv.bodyHex);
-    grad.addColorStop(1, '#1e293b');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 1024, 288);
+  const grad = ctx.createLinearGradient(0, 0, 0, 144);
+  grad.addColorStop(0, liv.bodyHex);
+  grad.addColorStop(0.72, liv.bodyHex);
+  grad.addColorStop(1, '#1e293b');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 512, 144);
 
-    // Subtle LHB stainless steel / side seam lines
-    ctx.fillStyle = liv.stripeHex;
-    ctx.fillRect(0, 194, 1024, 58);
-    ctx.fillStyle = liv.accentHex;
-    ctx.fillRect(0, 184, 1024, 10);
-    ctx.fillStyle = '#1e293b';
-    ctx.fillRect(0, 252, 1024, 36);
+  ctx.fillStyle = liv.stripeHex;
+  ctx.fillRect(0, 96, 512, 30);
+  ctx.fillStyle = liv.accentHex;
+  ctx.fillRect(0, 90, 512, 6);
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(0, 126, 512, 18);
 
-    // Entry doors both ends
-    [22, 944].forEach((dx) => {
-      ctx.fillStyle = 'rgba(2, 6, 23, 0.28)';
-      ctx.fillRect(dx, 36, 58, 212);
-      ctx.fillStyle = '#0f172a';
-      ctx.fillRect(dx + 14, 62, 30, 62);
-      ctx.fillStyle = 'rgba(186, 230, 253, 0.3)';
-      ctx.fillRect(dx + 18, 66, 10, 54);
-    });
-
-    // Destination/Coach number board
+  // Entry doors
+  [10, 473].forEach((dx) => {
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.28)';
+    ctx.fillRect(dx, 18, 29, 106);
     ctx.fillStyle = '#0f172a';
-    ctx.fillRect(450, 206, 124, 34);
-    ctx.fillStyle = '#fbbf24';
-    ctx.font = '800 22px "JetBrains Mono", monospace';
-    ctx.textAlign = 'center';
-    ctx.fillText(coachCode || 'LHB', 512, 231);
+    ctx.fillRect(dx + 7, 30, 15, 32);
+  });
 
-    // Train number stencil
-    ctx.fillStyle =
-      category === 'rajdhani' || category === 'express' || category === 'superfast' || category === 'special'
-        ? '#0f172a'
-        : '#f8fafc';
-    ctx.font = '700 18px "JetBrains Mono", monospace';
-    ctx.fillText(trainNo, 148, 230);
-    ctx.fillText(trainNo, 876, 230);
-  } else {
-    ctx.fillStyle = '#000000';
-    ctx.fillRect(0, 0, 1024, 288);
-  }
+  // Train number stencil
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(222, 102, 68, 18);
+  ctx.fillStyle = '#fbbf24';
+  ctx.font = '800 12px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText(trainNo, 256, 115);
 
-  // Panoramic coach windows
+  // Crisp glowing panoramic windows
   const numWins = liv.isBullet || category === 'shatabdi' ? 10 : 8;
-  const startX = 112;
-  const span = 800;
+  const startX = 56;
+  const span = 400;
   const step = span / numWins;
-  const winW = step - 18;
+  const winW = step - 9;
 
   for (let i = 0; i < numWins; i++) {
     const wx = startX + i * step;
-    if (emissive) {
-      const lit = (i * 11 + coachCode.charCodeAt(0)) % 7 !== 0;
-      if (lit) {
-        const wg = ctx.createLinearGradient(0, 74, 0, 152);
-        wg.addColorStop(0, '#fef9c3');
-        wg.addColorStop(0.55, liv.glowColor);
-        wg.addColorStop(1, '#f59e0b');
-        ctx.fillStyle = wg;
-        ctx.fillRect(wx, 74, winW, 78);
-      }
-    } else {
-      ctx.fillStyle = '#0b1426';
-      ctx.fillRect(wx - 4, 70, winW + 8, 86);
-      ctx.fillStyle = '#fef3c7';
-      ctx.fillRect(wx, 74, winW, 78);
-      // Tinted upper glare reflection
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.35)';
-      ctx.fillRect(wx, 74, winW, 20);
-    }
+    ctx.fillStyle = '#0b1426';
+    ctx.fillRect(wx - 2, 34, winW + 4, 44);
+    const wg = ctx.createLinearGradient(0, 36, 0, 76);
+    wg.addColorStop(0, '#fef9c3');
+    wg.addColorStop(0.65, liv.glowColor);
+    wg.addColorStop(1, '#f59e0b');
+    ctx.fillStyle = wg;
+    ctx.fillRect(wx, 36, winW, 40);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.25)';
+    ctx.fillRect(wx, 36, winW, 9);
   }
 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
+  tex.anisotropy = 4;
   return tex;
 }
 
 export function createGroundShadowTexture(): THREE.CanvasTexture {
-  const [c, ctx] = makeCanvas(128, 256);
-  const g = ctx.createRadialGradient(64, 128, 10, 64, 128, 120);
-  g.addColorStop(0, 'rgba(0, 0, 0, 0.65)');
-  g.addColorStop(0.65, 'rgba(0, 0, 0, 0.28)');
+  // Square canvas so radial gradient fades softly to 0 alpha on ALL 4 edges (no hard dark border!)
+  const [c, ctx] = makeCanvas(64, 64);
+  const g = ctx.createRadialGradient(32, 32, 4, 32, 32, 30);
+  g.addColorStop(0, 'rgba(0, 0, 0, 0.62)');
+  g.addColorStop(0.55, 'rgba(0, 0, 0, 0.25)');
   g.addColorStop(1, 'rgba(0, 0, 0, 0)');
   ctx.fillStyle = g;
-  ctx.fillRect(0, 0, 128, 256);
+  ctx.fillRect(0, 0, 64, 64);
   return new THREE.CanvasTexture(c);
 }

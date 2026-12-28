@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeftRight,
@@ -23,6 +23,7 @@ import type {
 import {
   fetchPNRStatusLive,
   fetchTrainsBetweenLive,
+  isAbortError,
   LokoApiError,
   searchStationsLive,
   searchTrainsLive,
@@ -34,7 +35,11 @@ interface SearchModalProps {
   open: boolean;
   initialTab?: SearchTab;
   onClose: () => void;
-  onSelectTrain: (trainNo: string, mode: '3d' | 'map', trainName?: string) => void;
+  onSelectTrain: (
+    trainNo: string,
+    mode: '3d' | 'map',
+    opts?: { hintName?: string; startDate?: string },
+  ) => void;
   onOpenStationBoard: (stationCode: string) => void;
 }
 
@@ -61,6 +66,15 @@ function ErrorBanner({ err }: { err: unknown }) {
   );
 }
 
+/** Convert DD-MM-YYYY (from PNR response) -> YYYY-MM-DD (for Loko live/status) */
+function normalizeDoj(doj?: string): string | undefined {
+  if (!doj) return undefined;
+  const m = doj.match(/^(\d{2})-(\d{2})-(\d{4})$/);
+  if (m) return `${m[3]}-${m[2]}-${m[1]}`;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(doj)) return doj;
+  return undefined;
+}
+
 export function SearchModal({
   open,
   initialTab = 'train',
@@ -72,23 +86,24 @@ export function SearchModal({
 
   // Train search
   const [trainQ, setTrainQ] = useState('');
-  const [trainResults, setTrainResults] = useState<TrainSearchItem[]>([]);
+  const [trainResults, setTrainResults] = useState<TrainSearchItem[] | null>(null);
   const [trainLoading, setTrainLoading] = useState(false);
   const [trainErr, setTrainErr] = useState<unknown>(null);
 
   // Station board search
   const [stnQ, setStnQ] = useState('');
-  const [stnResults, setStnResults] = useState<StationSearchItem[]>([]);
+  const [stnResults, setStnResults] = useState<StationSearchItem[] | null>(null);
   const [stnLoading, setStnLoading] = useState(false);
   const [stnErr, setStnErr] = useState<unknown>(null);
 
-  // Between stations search
+  // Between stations search (separate suggestion lists prevent cross-field pollution!)
   const [fromQ, setFromQ] = useState('');
   const [toQ, setToQ] = useState('');
   const [fromCode, setFromCode] = useState('');
   const [toCode, setToCode] = useState('');
   const [focusEnd, setFocusEnd] = useState<'from' | 'to' | null>(null);
-  const [endSuggestions, setEndSuggestions] = useState<StationSearchItem[]>([]);
+  const [fromSuggestions, setFromSuggestions] = useState<StationSearchItem[]>([]);
+  const [toSuggestions, setToSuggestions] = useState<StationSearchItem[]>([]);
   const [routeResults, setRouteResults] = useState<RouteSearchTrain[] | null>(null);
   const [routeLoading, setRouteLoading] = useState(false);
   const [routeErr, setRouteErr] = useState<unknown>(null);
@@ -99,91 +114,173 @@ export function SearchModal({
   const [pnrLoading, setPnrLoading] = useState(false);
   const [pnrErr, setPnrErr] = useState<unknown>(null);
 
+  const routeAbortRef = useRef<AbortController | null>(null);
+  const pnrAbortRef = useRef<AbortController | null>(null);
+
   useEffect(() => {
     if (open) setTab(initialTab);
   }, [open, initialTab]);
 
-  // Debounced live train search across all 9,383+ Indian trains
+  // Escape key closes modal cleanly
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (focusEnd) setFocusEnd(null);
+        else onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, focusEnd, onClose]);
+
+  // Abort in-flight submits on unmount / close
+  useEffect(() => {
+    if (!open) {
+      routeAbortRef.current?.abort();
+      pnrAbortRef.current?.abort();
+      setFocusEnd(null);
+    }
+  }, [open]);
+
+  // Debounced live train search with AbortController
   useEffect(() => {
     if (!open || tab !== 'train') return;
-    if (trainQ.trim().length < 2) {
-      setTrainResults([]);
+    const q = trainQ.trim();
+    if (q.length < 2) {
+      setTrainResults(null);
+      setTrainLoading(false);
       setTrainErr(null);
       return;
     }
+    const ctrl = new AbortController();
+    let cancelled = false;
     const timer = window.setTimeout(async () => {
       setTrainLoading(true);
       setTrainErr(null);
       try {
-        setTrainResults(await searchTrainsLive(trainQ));
+        const res = await searchTrainsLive(q, ctrl.signal);
+        if (!cancelled) setTrainResults(res);
       } catch (e) {
-        setTrainErr(e);
+        if (!cancelled && !isAbortError(e)) setTrainErr(e);
       } finally {
-        setTrainLoading(false);
+        if (!cancelled) setTrainLoading(false);
       }
-    }, 260);
-    return () => window.clearTimeout(timer);
+    }, 340);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      ctrl.abort();
+    };
   }, [trainQ, open, tab]);
 
-  // Debounced live station search across all ~9,000 Indian stations
+  // Debounced live station search with AbortController
   useEffect(() => {
     if (!open || tab !== 'station') return;
-    if (stnQ.trim().length < 2) {
-      setStnResults([]);
+    const q = stnQ.trim();
+    if (q.length < 2) {
+      setStnResults(null);
+      setStnLoading(false);
       setStnErr(null);
       return;
     }
+    const ctrl = new AbortController();
+    let cancelled = false;
     const timer = window.setTimeout(async () => {
       setStnLoading(true);
       setStnErr(null);
       try {
-        setStnResults(await searchStationsLive(stnQ));
+        const res = await searchStationsLive(q, ctrl.signal);
+        if (!cancelled) setStnResults(res);
       } catch (e) {
-        setStnErr(e);
+        if (!cancelled && !isAbortError(e)) setStnErr(e);
       } finally {
-        setStnLoading(false);
+        if (!cancelled) setStnLoading(false);
       }
-    }, 260);
-    return () => window.clearTimeout(timer);
+    }, 340);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      ctrl.abort();
+    };
   }, [stnQ, open, tab]);
 
-  // Debounced From/To station autocomplete
+  // Debounced From/To autocomplete (isolated state lists!)
   useEffect(() => {
     if (!open || tab !== 'route' || !focusEnd) return;
-    const raw = (focusEnd === 'from' ? fromQ : toQ).replace(/\([^)]*\)/g, '').trim();
+    const target = focusEnd;
+    const raw = (target === 'from' ? fromQ : toQ).replace(/\([^)]*\)/g, '').trim();
     if (raw.length < 2) {
-      setEndSuggestions([]);
+      if (target === 'from') setFromSuggestions([]);
+      else setToSuggestions([]);
       return;
     }
+    const ctrl = new AbortController();
+    let cancelled = false;
     const timer = window.setTimeout(async () => {
       try {
-        setEndSuggestions(await searchStationsLive(raw));
+        const res = await searchStationsLive(raw, ctrl.signal);
+        if (cancelled) return;
+        if (target === 'from') setFromSuggestions(res);
+        else setToSuggestions(res);
       } catch {
-        setEndSuggestions([]);
+        if (!cancelled) {
+          if (target === 'from') setFromSuggestions([]);
+          else setToSuggestions([]);
+        }
       }
-    }, 250);
-    return () => window.clearTimeout(timer);
+    }, 320);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      ctrl.abort();
+    };
   }, [fromQ, toQ, focusEnd, open, tab]);
 
   if (!open) return null;
+
+  const resolveEndpointCode = async (
+    explicitCode: string,
+    queryText: string,
+    signal: AbortSignal,
+  ): Promise<string> => {
+    if (explicitCode) return explicitCode.toUpperCase();
+    const cleaned = queryText.trim();
+    if (/^[A-Za-z]{2,5}$/.test(cleaned)) return cleaned.toUpperCase();
+    const found = await searchStationsLive(cleaned, signal);
+    return found[0]?.code?.toUpperCase() ?? '';
+  };
 
   const handleFindRoute = async (e?: React.FormEvent) => {
     e?.preventDefault();
     setFocusEnd(null);
     setRouteErr(null);
-    const f = (fromCode || fromQ).trim().toUpperCase();
-    const t = (toCode || toQ).trim().toUpperCase();
-    if (!f || !t) {
-      setRouteErr(new Error('Please select both From and To stations.'));
+    setRouteResults(null);
+    routeAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    routeAbortRef.current = ctrl;
+
+    if (!fromQ.trim() || !toQ.trim()) {
+      setRouteErr(new Error('Please enter both From and To stations.'));
       return;
     }
     setRouteLoading(true);
     try {
-      setRouteResults(await fetchTrainsBetweenLive(f, t));
+      const [f, t] = await Promise.all([
+        resolveEndpointCode(fromCode, fromQ, ctrl.signal),
+        resolveEndpointCode(toCode, toQ, ctrl.signal),
+      ]);
+      if (!f || !t) {
+        throw new Error('Could not resolve station codes — pick stations from the dropdown.');
+      }
+      setFromCode(f);
+      setToCode(t);
+      const res = await fetchTrainsBetweenLive(f, t, undefined, ctrl.signal);
+      if (!ctrl.signal.aborted) setRouteResults(res);
     } catch (err) {
-      setRouteErr(err);
+      if (!isAbortError(err)) setRouteErr(err);
     } finally {
-      setRouteLoading(false);
+      if (!ctrl.signal.aborted) setRouteLoading(false);
     }
   };
 
@@ -191,25 +288,30 @@ export function SearchModal({
     e.preventDefault();
     setPnrErr(null);
     setPnrData(null);
+    pnrAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    pnrAbortRef.current = ctrl;
     setPnrLoading(true);
     try {
-      setPnrData(await fetchPNRStatusLive(pnrInput));
+      const res = await fetchPNRStatusLive(pnrInput, ctrl.signal);
+      if (!ctrl.signal.aborted) setPnrData(res);
     } catch (err) {
-      setPnrErr(err);
+      if (!isAbortError(err)) setPnrErr(err);
     } finally {
-      setPnrLoading(false);
+      if (!ctrl.signal.aborted) setPnrLoading(false);
     }
   };
 
+  const activeSuggestions = focusEnd === 'from' ? fromSuggestions : toSuggestions;
+
   return (
-    <div className="fixed inset-0 z-50 flex items-start justify-center p-3 sm:p-6 pt-safe">
+    <div className="fixed inset-0 z-50 flex items-start justify-center p-3 sm:p-6 pt-safe pb-safe">
       <div
         onClick={onClose}
         className="absolute inset-0 bg-slate-950/65 backdrop-blur-sm"
       />
 
-      <div className="relative z-10 w-full max-w-xl glass-panel rounded-3xl overflow-hidden flex flex-col max-h-[88vh] border border-sky-400/20 mt-2 sm:mt-8">
-        {/* Header */}
+      <div className="relative z-10 w-full max-w-xl glass-panel rounded-3xl overflow-hidden flex flex-col max-h-[88dvh] border border-sky-400/20 mt-2 sm:mt-8">
         <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <TrainFront className="h-4 w-4 text-sky-400" />
@@ -217,13 +319,13 @@ export function SearchModal({
           </div>
           <button
             onClick={onClose}
+            aria-label="Close search"
             className="h-8 w-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-slate-200 cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        {/* Tabs */}
         <div className="p-2 border-b border-white/10 bg-slate-950/40">
           <div className="grid grid-cols-4 gap-1">
             {(
@@ -238,7 +340,10 @@ export function SearchModal({
               return (
                 <button
                   key={id}
-                  onClick={() => setTab(id)}
+                  onClick={() => {
+                    setTab(id);
+                    setFocusEnd(null);
+                  }}
                   className={`py-2 px-1 rounded-xl flex items-center justify-center gap-1 text-xs font-semibold transition cursor-pointer ${
                     active
                       ? 'bg-sky-500 text-white shadow-lg shadow-sky-500/25'
@@ -253,7 +358,6 @@ export function SearchModal({
           </div>
         </div>
 
-        {/* Body */}
         <div className="flex-1 overflow-y-auto thin-scroll p-4 space-y-3">
           {/* TRAIN SEARCH */}
           {tab === 'train' && (
@@ -273,59 +377,65 @@ export function SearchModal({
 
               {trainErr != null && <ErrorBanner err={trainErr} />}
 
-              {trainResults.length === 0 && trainQ.trim().length < 2 && (
+              {trainQ.trim().length < 2 && (
                 <div className="text-xs text-slate-400 space-y-2">
                   <div>Search all 9,383+ real Indian Railways trains live. Quick picks:</div>
                   <div className="flex flex-wrap gap-1.5">
                     {[
-                      { no: '22436', label: '22436 Vande Bharat' },
-                      { no: '12951', label: '12951 Mumbai Rajdhani' },
-                      { no: '12301', label: '12301 Howrah Rajdhani' },
-                      { no: '11265', label: '11265 JBP–ABKP Exp' },
-                      { no: '12841', label: '12841 Coromandel Exp' },
-                      { no: '12002', label: '12002 Bhopal Shatabdi' },
+                      { no: '22436', name: 'NDLS–BSB Vande Bharat Express' },
+                      { no: '12951', name: 'Mumbai Tejas Rajdhani' },
+                      { no: '12301', name: 'Howrah Rajdhani Express' },
+                      { no: '11265', name: 'Jabalpur–Ambikapur Express' },
+                      { no: '12841', name: 'Coromandel Express' },
+                      { no: '12002', name: 'Bhopal Shatabdi Express' },
                     ].map((x) => (
                       <button
                         key={x.no}
                         onClick={() => {
-                          onSelectTrain(x.no, '3d', x.label);
+                          onSelectTrain(x.no, '3d', { hintName: x.name });
                           onClose();
                         }}
                         className="px-2.5 py-1 rounded-full bg-white/[0.06] hover:bg-sky-500/20 border border-white/10 text-slate-200 hover:text-sky-200 text-[11px] font-medium transition cursor-pointer"
                       >
-                        {x.label}
+                        {x.no} · {x.name.split(' ')[0]}
                       </button>
                     ))}
                   </div>
                 </div>
               )}
 
-              <div className="space-y-1.5">
-                {trainResults.map((t) => (
-                  <button
-                    key={t.number}
-                    onClick={() => {
-                      onSelectTrain(t.number, '3d', t.name);
-                      onClose();
-                    }}
-                    className="w-full text-left rounded-xl p-3 bg-white/[0.04] hover:bg-sky-500/15 border border-white/[0.06] hover:border-sky-400/40 flex items-center justify-between gap-3 transition cursor-pointer"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono-num text-xs font-bold text-sky-300">
+              {trainResults && trainResults.length === 0 && !trainLoading && trainErr == null && (
+                <div className="py-6 text-center text-xs text-slate-400">
+                  No trains found for &ldquo;{trainQ.trim()}&rdquo;.
+                </div>
+              )}
+
+              {trainResults && trainResults.length > 0 && (
+                <div className="space-y-1.5">
+                  {trainResults.map((t) => (
+                    <button
+                      key={t.number}
+                      onClick={() => {
+                        onSelectTrain(t.number, '3d', { hintName: t.name });
+                        onClose();
+                      }}
+                      className="w-full text-left rounded-xl p-3 bg-white/[0.04] hover:bg-sky-500/15 border border-white/[0.06] hover:border-sky-400/40 flex items-center justify-between gap-3 transition cursor-pointer"
+                    >
+                      <div className="min-w-0 flex items-center gap-2">
+                        <span className="font-mono-num text-xs font-bold text-sky-300 shrink-0">
                           {t.number}
                         </span>
                         <span className="text-sm font-semibold text-white truncate">
                           {t.name}
                         </span>
                       </div>
-                    </div>
-                    <span className="shrink-0 text-xs font-semibold text-sky-400 flex items-center gap-1">
-                      <Box className="h-3.5 w-3.5" /> 3D
-                    </span>
-                  </button>
-                ))}
-              </div>
+                      <span className="shrink-0 text-xs font-semibold text-sky-400 flex items-center gap-1">
+                        <Box className="h-3.5 w-3.5" /> 3D
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </>
           )}
 
@@ -338,6 +448,7 @@ export function SearchModal({
                     type="text"
                     value={fromQ}
                     onFocus={() => setFocusEnd('from')}
+                    onBlur={() => window.setTimeout(() => setFocusEnd((f) => (f === 'from' ? null : f)), 180)}
                     onChange={(e) => {
                       setFromQ(e.target.value);
                       setFromCode('');
@@ -346,17 +457,18 @@ export function SearchModal({
                     placeholder="From station (e.g. NDLS)"
                     className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-slate-400 outline-none"
                   />
-                  {focusEnd === 'from' && endSuggestions.length > 0 && (
+                  {focusEnd === 'from' && activeSuggestions.length > 0 && (
                     <div className="absolute left-0 right-0 top-full mt-1 z-30 glass-panel rounded-xl p-1 max-h-44 overflow-y-auto thin-scroll">
-                      {endSuggestions.map((s) => (
+                      {activeSuggestions.map((s) => (
                         <button
                           key={s.code}
                           type="button"
+                          onMouseDown={(e) => e.preventDefault()}
                           onClick={() => {
                             setFromCode(s.code);
                             setFromQ(`${s.name} (${s.code})`);
+                            setFromSuggestions([]);
                             setFocusEnd(null);
-                            setEndSuggestions([]);
                           }}
                           className="w-full text-left px-3 py-1.5 rounded-lg hover:bg-sky-500/20 flex items-center justify-between text-xs cursor-pointer"
                         >
@@ -370,11 +482,16 @@ export function SearchModal({
 
                 <button
                   type="button"
+                  aria-label="Swap stations"
                   onClick={() => {
                     setFromCode(toCode);
                     setToCode(fromCode);
                     setFromQ(toQ);
                     setToQ(fromQ);
+                    setFocusEnd(null);
+                    setFromSuggestions([]);
+                    setToSuggestions([]);
+                    setRouteResults(null);
                   }}
                   className="mx-auto h-8 w-8 rounded-full glass-pill flex items-center justify-center text-sky-300 hover:text-white cursor-pointer"
                 >
@@ -386,6 +503,7 @@ export function SearchModal({
                     type="text"
                     value={toQ}
                     onFocus={() => setFocusEnd('to')}
+                    onBlur={() => window.setTimeout(() => setFocusEnd((f) => (f === 'to' ? null : f)), 180)}
                     onChange={(e) => {
                       setToQ(e.target.value);
                       setToCode('');
@@ -394,17 +512,18 @@ export function SearchModal({
                     placeholder="To station (e.g. HWH)"
                     className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-slate-400 outline-none"
                   />
-                  {focusEnd === 'to' && endSuggestions.length > 0 && (
+                  {focusEnd === 'to' && activeSuggestions.length > 0 && (
                     <div className="absolute left-0 right-0 top-full mt-1 z-30 glass-panel rounded-xl p-1 max-h-44 overflow-y-auto thin-scroll">
-                      {endSuggestions.map((s) => (
+                      {activeSuggestions.map((s) => (
                         <button
                           key={s.code}
                           type="button"
+                          onMouseDown={(e) => e.preventDefault()}
                           onClick={() => {
                             setToCode(s.code);
                             setToQ(`${s.name} (${s.code})`);
+                            setToSuggestions([]);
                             setFocusEnd(null);
-                            setEndSuggestions([]);
                           }}
                           className="w-full text-left px-3 py-1.5 rounded-lg hover:bg-sky-500/20 flex items-center justify-between text-xs cursor-pointer"
                         >
@@ -423,7 +542,7 @@ export function SearchModal({
                 className="w-full bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-white font-semibold text-sm py-2.5 rounded-xl flex items-center justify-center gap-2 transition cursor-pointer"
               >
                 {routeLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
-                <span>Find Real Trains</span>
+                <span>Find Real Trains (Today IST)</span>
               </button>
 
               {routeErr != null && <ErrorBanner err={routeErr} />}
@@ -440,19 +559,26 @@ export function SearchModal({
                         key={`${r.number}-${r.from_code}-${r.to_code}`}
                         type="button"
                         onClick={() => {
-                          onSelectTrain(r.number, '3d', r.name);
+                          onSelectTrain(r.number, r.runs_today === false ? 'map' : '3d', {
+                            hintName: r.name,
+                          });
                           onClose();
                         }}
                         className="w-full text-left rounded-xl p-3 bg-white/[0.04] hover:bg-sky-500/15 border border-white/[0.07] hover:border-sky-400/40 flex items-center justify-between gap-2 transition cursor-pointer"
                       >
                         <div className="min-w-0">
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-2 flex-wrap">
                             <span className="font-mono-num text-xs font-bold text-sky-300">
                               {r.number}
                             </span>
                             <span className="text-sm font-semibold text-white truncate">
                               {r.name}
                             </span>
+                            {r.runs_today === false && (
+                              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-700 text-slate-300">
+                                Not today
+                              </span>
+                            )}
                           </div>
                           <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono-num text-slate-300">
                             <span>{r.from_code} {r.dep_time}</span>
@@ -464,7 +590,9 @@ export function SearchModal({
                             </span>
                           </div>
                         </div>
-                        <span className="shrink-0 text-xs font-semibold text-sky-400">Track</span>
+                        <span className="shrink-0 text-xs font-semibold text-sky-400">
+                          {r.runs_today === false ? 'Route' : 'Track'}
+                        </span>
                       </button>
                     ))
                   )}
@@ -483,9 +611,8 @@ export function SearchModal({
                     autoFocus
                     type="text"
                     inputMode="numeric"
-                    maxLength={10}
                     value={pnrInput}
-                    onChange={(e) => setPnrInput(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                    onChange={(e) => setPnrInput(e.target.value.replace(/\D/g, ''))}
                     placeholder="Enter your real 10-digit PNR"
                     className="w-full bg-transparent font-mono-num tracking-widest text-sm text-white placeholder-slate-400 placeholder:font-sans placeholder:tracking-normal outline-none"
                   />
@@ -540,7 +667,13 @@ export function SearchModal({
 
                   <div className="space-y-1.5">
                     {pnrData.passengers?.map((p) => {
-                      const cnf = (p.current_status ?? '').startsWith('CNF');
+                      const statusUpper = (p.current_status ?? '').toUpperCase();
+                      const cnf = statusUpper.startsWith('CNF') || statusUpper.includes('CONFIRM');
+                      const seatStr = p.coach
+                        ? p.berth
+                          ? `${p.coach}/${p.berth}`
+                          : p.coach
+                        : '';
                       return (
                         <div
                           key={p.number}
@@ -558,7 +691,7 @@ export function SearchModal({
                               </div>
                               <div className="text-[11px] text-slate-400">
                                 Booked: {p.booking_status ?? '-'}
-                                {p.coach ? ` · ${p.coach}/${p.berth ?? ''}` : ''}
+                                {seatStr ? ` · ${seatStr}` : ''}
                                 {p.berth_type ? ` (${p.berth_type})` : ''}
                               </div>
                             </div>
@@ -577,7 +710,10 @@ export function SearchModal({
 
                   <button
                     onClick={() => {
-                      onSelectTrain(pnrData.train_number, '3d', pnrData.train_name);
+                      onSelectTrain(pnrData.train_number, '3d', {
+                        hintName: pnrData.train_name,
+                        startDate: normalizeDoj(pnrData.doj),
+                      });
                       onClose();
                     }}
                     className="w-full bg-sky-500 hover:bg-sky-400 text-white font-semibold text-sm py-2.5 rounded-xl flex items-center justify-center gap-2 transition cursor-pointer"
@@ -608,26 +744,33 @@ export function SearchModal({
 
               {stnErr != null && <ErrorBanner err={stnErr} />}
 
-              <div className="space-y-1.5">
-                {stnResults.map((s) => (
-                  <button
-                    key={s.code}
-                    onClick={() => {
-                      onOpenStationBoard(s.code);
-                      onClose();
-                    }}
-                    className="w-full text-left rounded-xl p-3 bg-white/[0.04] hover:bg-sky-500/15 border border-white/[0.06] hover:border-sky-400/40 flex items-center justify-between transition cursor-pointer"
-                  >
-                    <span className="text-sm font-semibold text-white">{s.name}</span>
-                    <span className="font-mono-num text-xs font-bold text-sky-300">{s.code}</span>
-                  </button>
-                ))}
-              </div>
+              {stnResults && stnResults.length === 0 && !stnLoading && stnErr == null && (
+                <div className="py-6 text-center text-xs text-slate-400">
+                  No stations found for &ldquo;{stnQ.trim()}&rdquo;.
+                </div>
+              )}
+
+              {stnResults && stnResults.length > 0 && (
+                <div className="space-y-1.5">
+                  {stnResults.map((s) => (
+                    <button
+                      key={s.code}
+                      onClick={() => {
+                        onOpenStationBoard(s.code);
+                        onClose();
+                      }}
+                      className="w-full text-left rounded-xl p-3 bg-white/[0.04] hover:bg-sky-500/15 border border-white/[0.06] hover:border-sky-400/40 flex items-center justify-between transition cursor-pointer"
+                    >
+                      <span className="text-sm font-semibold text-white">{s.name}</span>
+                      <span className="font-mono-num text-xs font-bold text-sky-300">{s.code}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </>
           )}
         </div>
 
-        {/* Attribution inside modal */}
         <div className="px-4 py-2 border-t border-white/10 bg-slate-950/50 text-[10px] text-slate-400 flex items-center justify-between">
           <span>
             Train data by{' '}

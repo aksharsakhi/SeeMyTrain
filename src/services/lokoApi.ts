@@ -1,10 +1,13 @@
 /**
  * Real-data Indian Railways API client powered by Loko (https://loko.devh.in).
  * ZERO mock data, ZERO fake PNRs, ZERO hardcoded schedules.
- * Every request is sent directly from the user's browser with CORS enabled.
  *
- * Required attribution: "Train data by Loko" linking to https://loko.devh.in
- * must remain visibly displayed on every screen showing this data.
+ * Includes:
+ *  - AbortSignal support on every call
+ *  - In-flight request deduplication (prevents duplicate calls under StrictMode / rapid clicks)
+ *  - Bounded TTL cache with automatic expiry cleanup + explicit bypassCache for Refresh
+ *  - Respectful handling of Loko's 4 req/s limit (no hammering, clean 429 & unblock errors)
+ *  - Null-safety, strict 10-digit PNR check, safe MultiLineString handling
  */
 
 import {
@@ -24,6 +27,7 @@ import {
 } from '../types/railway';
 
 export const LOKO_BASE = 'https://lokox.devh.in';
+const MAX_CACHE_ENTRIES = 120;
 
 export class LokoApiError extends Error {
   unblockUrl?: string;
@@ -36,73 +40,138 @@ export class LokoApiError extends Error {
   }
 }
 
-/** Simple in-memory TTL cache to respect Loko's 4 req/s per-path fair-use limit */
-const cache = new Map<string, { expires: number; value: unknown }>();
+interface CacheEntry {
+  expires: number;
+  fetchedAt: number;
+  value: unknown;
+}
 
-async function lokoFetch<T>(
+const cache = new Map<string, CacheEntry>();
+const inFlight = new Map<string, Promise<CacheEntry>>();
+
+function pruneCache() {
+  const now = Date.now();
+  for (const [k, v] of cache) {
+    if (v.expires <= now) cache.delete(k);
+  }
+  while (cache.size > MAX_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+    else break;
+  }
+}
+
+async function lokoFetchEntry<T>(
   path: string,
-  init?: RequestInit,
-  ttlMs = 30_000,
-  bypassCache = false,
-): Promise<T> {
-  const key = `${init?.method ?? 'GET'}:${path}:${typeof init?.body === 'string' ? init.body : ''}`;
-  if (!bypassCache && ttlMs > 0) {
+  opts?: {
+    method?: 'GET' | 'POST';
+    body?: Record<string, unknown>;
+    cacheKey?: string;
+    ttlMs?: number;
+    bypassCache?: boolean;
+    signal?: AbortSignal;
+    shouldCache?: (val: T) => boolean;
+  },
+): Promise<{ data: T; fetchedAt: number }> {
+  const method = opts?.method ?? 'GET';
+  const bodyStr = opts?.body ? JSON.stringify(opts.body) : undefined;
+  const key = opts?.cacheKey ?? `${method}:${path}:${bodyStr ?? ''}`;
+  const ttlMs = opts?.ttlMs ?? 30_000;
+
+  if (!opts?.bypassCache && ttlMs > 0) {
     const hit = cache.get(key);
-    if (hit && hit.expires > Date.now()) {
-      return hit.value as T;
+    if (hit) {
+      if (hit.expires > Date.now()) {
+        // Refresh LRU order
+        cache.delete(key);
+        cache.set(key, hit);
+        return { data: hit.value as T, fetchedAt: hit.fetchedAt };
+      }
+      cache.delete(key);
     }
   }
 
-  const res = await fetch(`${LOKO_BASE}${path}`, {
-    ...init,
-    headers: {
-      Accept: 'application/json',
-      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
-      ...(init?.headers ?? {}),
-    },
-  });
-
-  const text = await res.text();
-
-  // Detect Loko anti-bot / block plain-text response
-  if (text.trimStart().startsWith('Have a nice day!')) {
-    const match = text.match(/https:\/\/loko\.devh\.in\/unblock\?id=[A-Za-z0-9_-]+/);
-    throw new LokoApiError(
-      'Live feed temporarily blocked this network/client. Open the unblock link below if this is a mistake.',
-      { unblockUrl: match?.[0], status: 403 },
-    );
+  // Deduplicate concurrent identical requests unless explicitly bypassing cache
+  if (!opts?.bypassCache && inFlight.has(key)) {
+    const shared = await inFlight.get(key)!;
+    return { data: shared.value as T, fetchedAt: shared.fetchedAt };
   }
 
-  if (res.status === 429) {
-    throw new LokoApiError('Too many requests right now — please wait a second and retry.', {
-      status: 429,
+  const runPromise = (async (): Promise<CacheEntry> => {
+    const res = await fetch(`${LOKO_BASE}${path}`, {
+      method,
+      body: bodyStr,
+      signal: opts?.signal,
+      headers: {
+        Accept: 'application/json',
+        ...(bodyStr ? { 'Content-Type': 'application/json' } : {}),
+      },
     });
+
+    const text = await res.text();
+
+    if (text.trimStart().startsWith('Have a nice day!')) {
+      const match = text.match(/https:\/\/loko\.devh\.in\/unblock\?id=[A-Za-z0-9_-]+/);
+      throw new LokoApiError(
+        'Live feed temporarily blocked this network/client. Open the unblock link below if this is a mistake.',
+        { unblockUrl: match?.[0], status: 403 },
+      );
+    }
+
+    if (res.status === 429) {
+      throw new LokoApiError('Rate limit hit — please wait a second and try again.', {
+        status: 429,
+      });
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = text ? JSON.parse(text) : null;
+    } catch {
+      throw new LokoApiError(
+        res.ok
+          ? 'Unexpected response from live railway feed.'
+          : `Live railway feed returned HTTP ${res.status}.`,
+        { status: res.status },
+      );
+    }
+
+    if (!res.ok) {
+      const errObj = parsed as { error?: string; message?: string } | null;
+      throw new LokoApiError(
+        errObj?.error || errObj?.message || `Request failed (HTTP ${res.status})`,
+        { status: res.status },
+      );
+    }
+
+    const entry: CacheEntry = {
+      expires: Date.now() + ttlMs,
+      fetchedAt: Date.now(),
+      value: parsed,
+    };
+
+    const okToCache = ttlMs > 0 && parsed !== null && (!opts?.shouldCache || opts.shouldCache(parsed as T));
+    if (okToCache) {
+      cache.set(key, entry);
+      pruneCache();
+    }
+    return entry;
+  })();
+
+  if (!opts?.bypassCache && !opts?.signal) {
+    inFlight.set(key, runPromise);
   }
 
-  let data: unknown;
   try {
-    data = JSON.parse(text);
-  } catch {
-    throw new LokoApiError(
-      res.ok
-        ? 'Unexpected response from live railway feed.'
-        : `Live railway feed returned HTTP ${res.status}.`,
-      { status: res.status },
-    );
+    const entry = await runPromise;
+    return { data: entry.value as T, fetchedAt: entry.fetchedAt };
+  } finally {
+    inFlight.delete(key);
   }
+}
 
-  if (!res.ok) {
-    const errObj = data as { error?: string; message?: string };
-    throw new LokoApiError(
-      errObj?.error || errObj?.message || `Request failed (HTTP ${res.status})`,
-      { status: res.status },
-    );
-  }
-
-  if (ttlMs > 0) {
-    cache.set(key, { expires: Date.now() + ttlMs, value: data });
-  }
-  return data as T;
+export function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === 'AbortError';
 }
 
 /** Return IST YYYY-MM-DD shifted by offsetDays (0 = today IST, -1 = yesterday IST) */
@@ -115,15 +184,35 @@ export function getISTDateString(offsetDays = 0): string {
   return `${y}-${m}-${day}`;
 }
 
+export function isValidIndiaCoord(lat: unknown, lng: unknown): lat is number {
+  return (
+    typeof lat === 'number' &&
+    typeof lng === 'number' &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= 5 &&
+    lat <= 38 &&
+    lng >= 66 &&
+    lng <= 99
+  );
+}
+
 /** GET /api/v1/live/map — ALL currently running real Indian Railways trains across India */
-export async function fetchLiveMap(): Promise<LiveMapResponse> {
-  const raw = await lokoFetch<{
+export async function fetchLiveMap(opts?: {
+  bypassCache?: boolean;
+  signal?: AbortSignal;
+}): Promise<LiveMapResponse & { fetchedAt: number }> {
+  const { data: raw, fetchedAt } = await lokoFetchEntry<{
     data?: (string | number | null)[][];
     meta?: LiveMapResponse['meta'];
-    success?: boolean;
-  }>('/api/v1/live/map', { method: 'GET' }, 45_000);
+  } | null>('/api/v1/live/map', {
+    ttlMs: 45_000,
+    bypassCache: opts?.bypassCache,
+    signal: opts?.signal,
+    shouldCache: (v) => Boolean(v && Array.isArray(v.data) && v.data.length > 0),
+  });
 
-  const rows = Array.isArray(raw.data) ? raw.data : [];
+  const rows = Array.isArray(raw?.data) ? raw.data : [];
   const trains: LiveMapTrain[] = [];
 
   for (const row of rows) {
@@ -143,8 +232,7 @@ export async function fetchLiveMap(): Promise<LiveMapResponse> {
     const nextKm = Number(row[12] ?? 0);
     const speed = Number(row[13] ?? 0);
 
-    if (!trainNo || !Number.isFinite(lat) || !Number.isFinite(lng)) continue;
-    if (lat < 5 || lat > 38 || lng < 66 || lng > 99) continue; // sanity India bbox
+    if (!trainNo || !isValidIndiaCoord(lat, lng)) continue;
 
     trains.push({
       trainNo,
@@ -165,17 +253,23 @@ export async function fetchLiveMap(): Promise<LiveMapResponse> {
     });
   }
 
-  return { trains, meta: raw.meta ?? {} };
+  return { trains, meta: raw?.meta ?? {}, fetchedAt };
 }
 
 /** GET /api/v1/search/train?q=... — fuzzy search across all 9,383+ Indian trains */
-export async function searchTrainsLive(query: string): Promise<TrainSearchItem[]> {
+export async function searchTrainsLive(
+  query: string,
+  signal?: AbortSignal,
+): Promise<TrainSearchItem[]> {
   const q = query.trim();
   if (q.length < 2) return [];
-  const raw = await lokoFetch<Record<string, string>[]>(
+  const { data: raw } = await lokoFetchEntry<Record<string, string>[] | null>(
     `/api/v1/search/train?q=${encodeURIComponent(q)}`,
-    { method: 'GET' },
-    120_000,
+    {
+      cacheKey: `search_train:${q.toLowerCase()}`,
+      ttlMs: 180_000,
+      signal,
+    },
   );
   if (!Array.isArray(raw)) return [];
   const out: TrainSearchItem[] = [];
@@ -183,21 +277,26 @@ export async function searchTrainsLive(query: string): Promise<TrainSearchItem[]
     if (!obj || typeof obj !== 'object') continue;
     const entries = Object.entries(obj);
     if (entries.length > 0) {
-      const [number, name] = entries[0];
-      out.push({ number: String(number), name: String(name) });
+      out.push({ number: String(entries[0][0]), name: String(entries[0][1]) });
     }
   }
   return out;
 }
 
 /** GET /api/v1/search/station?q=... — fuzzy search across all ~9,000 Indian stations */
-export async function searchStationsLive(query: string): Promise<StationSearchItem[]> {
+export async function searchStationsLive(
+  query: string,
+  signal?: AbortSignal,
+): Promise<StationSearchItem[]> {
   const q = query.trim();
   if (q.length < 2) return [];
-  const raw = await lokoFetch<StationSearchItem[]>(
+  const { data: raw } = await lokoFetchEntry<StationSearchItem[] | null>(
     `/api/v1/search/station?q=${encodeURIComponent(q)}`,
-    { method: 'GET' },
-    300_000,
+    {
+      cacheKey: `search_stn:${q.toLowerCase()}`,
+      ttlMs: 300_000,
+      signal,
+    },
   );
   return Array.isArray(raw) ? raw.filter((s) => s && s.code && s.name) : [];
 }
@@ -207,18 +306,20 @@ export async function fetchTrainsBetweenLive(
   fromCode: string,
   toCode: string,
   date?: string,
+  signal?: AbortSignal,
 ): Promise<RouteSearchTrain[]> {
-  const raw = await lokoFetch<{ trains?: RouteSearchTrain[] }>(
+  const { data: raw } = await lokoFetchEntry<{ trains?: RouteSearchTrain[] } | null>(
     '/api/v1/search/route',
     {
       method: 'POST',
-      body: JSON.stringify({
+      body: {
         from: fromCode.trim().toUpperCase(),
         to: toCode.trim().toUpperCase(),
-        ...(date ? { date } : { date: getISTDateString(0) }),
-      }),
+        date: date ?? getISTDateString(0),
+      },
+      ttlMs: 120_000,
+      signal,
     },
-    120_000,
   );
   return Array.isArray(raw?.trains) ? raw.trains : [];
 }
@@ -227,51 +328,70 @@ export async function fetchTrainsBetweenLive(
 export async function fetchTrainLiveStatus(
   trainNo: string,
   startDate?: string,
+  opts?: { signal?: AbortSignal; bypassCache?: boolean },
 ): Promise<LiveStatusResponse> {
   const date = startDate ?? getISTDateString(0);
-  const raw = await lokoFetch<LiveStatusResponse>(
+  const { data: raw } = await lokoFetchEntry<LiveStatusResponse | null>(
     '/api/v1/train/live/status',
     {
       method: 'POST',
-      body: JSON.stringify({ train_number: trainNo.trim(), date }),
+      body: { train_number: trainNo.trim(), date },
+      ttlMs: 55_000,
+      bypassCache: opts?.bypassCache,
+      signal: opts?.signal,
     },
-    55_000,
   );
+  if (!raw || typeof raw !== 'object') {
+    throw new LokoApiError('No live status returned for this train.');
+  }
   return { ...raw, train_number: raw.train_number ?? trainNo.trim() };
 }
 
 /** GET /api/v1/train/{train_no}/route — real physical GeoJSON track LineString + stops */
-export async function fetchTrainRoute(trainNo: string): Promise<TrainRouteData> {
-  const raw = await lokoFetch<{
-    type?: string;
+export async function fetchTrainRoute(
+  trainNo: string,
+  signal?: AbortSignal,
+): Promise<TrainRouteData> {
+  const { data: raw } = await lokoFetchEntry<{
     features?: {
       geometry?: { type?: string; coordinates?: unknown };
       properties?: Record<string, unknown>;
     }[];
-  }>(`/api/v1/train/${encodeURIComponent(trainNo.trim())}/route`, { method: 'GET' }, 3_600_000);
+  } | null>(`/api/v1/train/${encodeURIComponent(trainNo.trim())}/route`, {
+    ttlMs: 3_600_000,
+    signal,
+    shouldCache: (v) => Boolean(v && Array.isArray(v.features) && v.features.length > 0),
+  });
 
   const coordinates: [number, number][] = [];
   const stops: RouteStopPoint[] = [];
   let meta: Record<string, unknown> = {};
+  let bestMultiSegLen = 0;
 
   for (const f of raw?.features ?? []) {
     const geom = f.geometry;
     const props = f.properties ?? {};
     if (geom?.type === 'LineString' && Array.isArray(geom.coordinates)) {
-      meta = props;
-      for (const c of geom.coordinates) {
-        if (Array.isArray(c) && c.length >= 2) {
-          const lng = Number(c[0]);
-          const lat = Number(c[1]);
-          if (Number.isFinite(lng) && Number.isFinite(lat)) {
-            coordinates.push([lng, lat]);
+      if (Object.keys(meta).length === 0) meta = props;
+      if (geom.coordinates.length > coordinates.length) {
+        coordinates.length = 0;
+        for (const c of geom.coordinates) {
+          if (Array.isArray(c) && c.length >= 2) {
+            const lng = Number(c[0]);
+            const lat = Number(c[1]);
+            if (Number.isFinite(lng) && Number.isFinite(lat)) {
+              coordinates.push([lng, lat]);
+            }
           }
         }
       }
     } else if (geom?.type === 'MultiLineString' && Array.isArray(geom.coordinates)) {
-      meta = props;
+      if (Object.keys(meta).length === 0) meta = props;
+      // Pick the longest continuous track chain so we never join disconnected segments
       for (const seg of geom.coordinates) {
-        if (!Array.isArray(seg)) continue;
+        if (!Array.isArray(seg) || seg.length <= bestMultiSegLen) continue;
+        bestMultiSegLen = seg.length;
+        coordinates.length = 0;
         for (const c of seg) {
           if (Array.isArray(c) && c.length >= 2) {
             const lng = Number(c[0]);
@@ -284,7 +404,7 @@ export async function fetchTrainRoute(trainNo: string): Promise<TrainRouteData> 
       }
     } else if (geom?.type === 'Point' && Array.isArray(geom.coordinates)) {
       const [lng, lat] = geom.coordinates.map(Number);
-      if (Number.isFinite(lng) && Number.isFinite(lat) && props.code) {
+      if (isValidIndiaCoord(lat, lng) && props.code) {
         stops.push({
           code: String(props.code),
           name: String(props.name ?? props.code),
@@ -315,12 +435,15 @@ export async function fetchTrainRoute(trainNo: string): Promise<TrainRouteData> 
 }
 
 /** GET /api/v1/train/{train_no}/facts — real speeds, halts, coaches, running days */
-export async function fetchTrainFacts(trainNo: string): Promise<TrainFacts> {
-  return lokoFetch<TrainFacts>(
+export async function fetchTrainFacts(
+  trainNo: string,
+  signal?: AbortSignal,
+): Promise<TrainFacts> {
+  const { data } = await lokoFetchEntry<TrainFacts>(
     `/api/v1/train/${encodeURIComponent(trainNo.trim())}/facts`,
-    { method: 'GET' },
-    3_600_000,
+    { ttlMs: 3_600_000, signal },
   );
+  return data;
 }
 
 /** GET /api/v1/train/{train_no}/coaches — real front-to-back coach order & seat layouts */
@@ -328,32 +451,34 @@ export async function fetchTrainCoaches(
   trainNo: string,
   station?: string,
   date?: string,
+  signal?: AbortSignal,
 ): Promise<CoachCompositionResponse> {
   const qs = new URLSearchParams();
   if (station) qs.set('station', station);
   if (date) qs.set('date', date);
   const qStr = qs.toString() ? `?${qs.toString()}` : '';
-  return lokoFetch<CoachCompositionResponse>(
+  const { data } = await lokoFetchEntry<CoachCompositionResponse>(
     `/api/v1/train/${encodeURIComponent(trainNo.trim())}/coaches${qStr}`,
-    { method: 'GET' },
-    600_000,
+    { ttlMs: 600_000, signal },
   );
+  return data;
 }
 
 /** POST /api/v1/pnr-details — REAL 10-digit Indian Railways PNR status */
-export async function fetchPNRStatusLive(rawPnr: string): Promise<PNRDetails> {
-  const pnr = rawPnr.replace(/\D/g, '').slice(0, 10);
+export async function fetchPNRStatusLive(
+  rawPnr: string,
+  signal?: AbortSignal,
+): Promise<PNRDetails> {
+  const pnr = rawPnr.replace(/\D/g, '');
   if (pnr.length !== 10) {
-    throw new LokoApiError('Please enter a valid 10-digit PNR number.');
+    throw new LokoApiError('Please enter an exact 10-digit PNR number.');
   }
-  const raw = await lokoFetch<PNRDetails>(
-    '/api/v1/pnr-details',
-    {
-      method: 'POST',
-      body: JSON.stringify({ pnr }),
-    },
-    180_000,
-  );
+  const { data: raw } = await lokoFetchEntry<PNRDetails | null>('/api/v1/pnr-details', {
+    method: 'POST',
+    body: { pnr },
+    ttlMs: 180_000,
+    signal,
+  });
   if (!raw?.train_number) {
     throw new LokoApiError('PNR not found or flushed. Double-check the 10-digit number.');
   }
@@ -364,33 +489,38 @@ export async function fetchPNRStatusLive(rawPnr: string): Promise<PNRDetails> {
 export async function fetchStationBoard(
   code: string,
   limit = 25,
+  opts?: { signal?: AbortSignal; bypassCache?: boolean },
 ): Promise<StationBoardResponse> {
-  return lokoFetch<StationBoardResponse>(
+  const { data } = await lokoFetchEntry<StationBoardResponse>(
     `/api/v1/station/${encodeURIComponent(code.trim().toUpperCase())}/board?limit=${limit}`,
-    { method: 'GET' },
-    60_000,
+    { ttlMs: 60_000, bypassCache: opts?.bypassCache, signal: opts?.signal },
   );
+  return data;
 }
 
-/** POST /api/v1/resolve/names — batch resolve station codes & train numbers */
+/** POST /api/v1/resolve/names — batch resolve station codes & train numbers (deduped & sorted cache key) */
 export async function resolveNames(
   stationCodes: string[] = [],
   trainNumbers: string[] = [],
+  signal?: AbortSignal,
 ): Promise<{ stations: Record<string, string>; trains: Record<string, string> }> {
-  const raw = await lokoFetch<{
+  const stations = Array.from(new Set(stationCodes.filter(Boolean).map((c) => c.toUpperCase()))).sort();
+  const trains = Array.from(new Set(trainNumbers.filter(Boolean))).sort();
+  if (stations.length === 0 && trains.length === 0) {
+    return { stations: {}, trains: {} };
+  }
+  const { data: raw } = await lokoFetchEntry<{
     stations?: Record<string, string>;
     trains?: Record<string, string>;
-  }>(
-    '/api/v1/resolve/names',
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        request_stations: stationCodes,
-        request_trains: trainNumbers,
-      }),
-    },
-    3_600_000,
-  );
+  } | null>('/api/v1/resolve/names', {
+    method: 'POST',
+    body: { request_stations: stations, request_trains: trains },
+    cacheKey: `resolve:${stations.join(',')}|${trains.join(',')}`,
+    ttlMs: 3_600_000,
+    signal,
+    shouldCache: (v) =>
+      Boolean(v && (Object.keys(v.stations ?? {}).length > 0 || Object.keys(v.trains ?? {}).length > 0)),
+  });
   return {
     stations: raw?.stations ?? {},
     trains: raw?.trains ?? {},

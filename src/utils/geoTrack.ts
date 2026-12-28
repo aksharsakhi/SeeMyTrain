@@ -1,11 +1,11 @@
 /**
  * Spherical arc-length spline over REAL curved Indian Railways GeoJSON track coordinates.
- * Used to:
- *  1) Snap live train GPS position onto the physical rail curve
- *  2) Place every individual coach at its exact meter offset behind the locomotive,
- *     so the whole rake bends seamlessly around REAL curves!
- *  3) Generate a glowing Tesla FSD trajectory ribbon along the actual tracks ahead!
- *  4) Smoothly advance motion at the train's real reported speed between API polls.
+ * Handles:
+ *  - Snapping live GPS (lat, lng) onto the physical curved track
+ *  - Detecting forward vs reverse digitization direction using smoothed ±9m chord tangent
+ *  - Linear extrapolation past route endpoints so trailing coaches NEVER pile up or z-fight
+ *  - Smooth curve-tangent sampling so coaches bend naturally around real curves
+ *  - Tesla FSD forward path ribbon slicing
  */
 
 const EARTH_RADIUS_M = 6378137;
@@ -41,6 +41,22 @@ export function bearingDegrees(
   const y = Math.sin(dLng) * Math.cos(p2);
   const x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dLng);
   return (Math.atan2(y, x) * RAD2DEG + 360) % 360;
+}
+
+/** Move a [lng, lat] point forward along a compass bearing by distanceMeters */
+export function offsetLngLat(
+  lng: number,
+  lat: number,
+  bearingDeg: number,
+  distanceMeters: number,
+): [number, number] {
+  if (Math.abs(distanceMeters) < 0.001) return [lng, lat];
+  const rad = bearingDeg * DEG2RAD;
+  const dLat = (Math.cos(rad) * distanceMeters) / EARTH_RADIUS_M;
+  const dLng =
+    (Math.sin(rad) * distanceMeters) /
+    (EARTH_RADIUS_M * Math.max(0.1, Math.cos(lat * DEG2RAD)));
+  return [lng + dLng * RAD2DEG, lat + dLat * RAD2DEG];
 }
 
 export interface TrackPose {
@@ -112,49 +128,109 @@ export class TrackSpline {
     return bestAlong;
   }
 
-  /** Sample exact [lng, lat, bearing] at distance `s` meters along the curved track */
-  sampleAt(s: number, fallbackBearing = 0): TrackPose {
+  /**
+   * Return +1 if route digitization aligns with liveBearing, -1 if reversed.
+   * Uses smoothed ±15m chord tangent; defaults to +1 if liveBearing is unknown (null).
+   */
+  detectDirection(alongMeters: number, liveBearingDeg: number | null): 1 | -1 {
+    if (this.coords.length < 2 || liveBearingDeg === null || !Number.isFinite(liveBearingDeg)) {
+      return 1;
+    }
+    const p = this.sampleAt(alongMeters, liveBearingDeg, 1, 15);
+    const diffRad = ((p.bearing - liveBearingDeg) * Math.PI) / 180;
+    return Math.cos(diffRad) >= 0 ? 1 : -1;
+  }
+
+  private sampleRaw(s: number, fallbackBearing = 0): TrackPose {
     if (this.coords.length === 0) return { lng: 0, lat: 0, bearing: fallbackBearing };
     if (this.coords.length === 1) {
       return { lng: this.coords[0][0], lat: this.coords[0][1], bearing: fallbackBearing };
     }
-    const clamped = Math.max(0, Math.min(this.totalMeters, s));
 
-    // Binary search segment
+    // Extrapolate cleanly past start/end so trailing coaches NEVER pile up!
+    if (s < 0) {
+      const startBearing = bearingDegrees(
+        this.coords[0][0],
+        this.coords[0][1],
+        this.coords[1][0],
+        this.coords[1][1],
+      );
+      const [lng, lat] = offsetLngLat(this.coords[0][0], this.coords[0][1], startBearing, s);
+      return { lng, lat, bearing: startBearing };
+    }
+    if (s > this.totalMeters) {
+      const n = this.coords.length;
+      const endBearing = bearingDegrees(
+        this.coords[n - 2][0],
+        this.coords[n - 2][1],
+        this.coords[n - 1][0],
+        this.coords[n - 1][1],
+      );
+      const [lng, lat] = offsetLngLat(
+        this.coords[n - 1][0],
+        this.coords[n - 1][1],
+        endBearing,
+        s - this.totalMeters,
+      );
+      return { lng, lat, bearing: endBearing };
+    }
+
     let lo = 0;
     let hi = this.cumDist.length - 2;
     while (lo < hi) {
       const mid = (lo + hi + 1) >> 1;
-      if (this.cumDist[mid] <= clamped) lo = mid;
+      if (this.cumDist[mid] <= s) lo = mid;
       else hi = mid - 1;
     }
 
     const segStart = this.cumDist[lo];
     const segLen = Math.max(0.001, this.cumDist[lo + 1] - segStart);
-    const t = Math.max(0, Math.min(1, (clamped - segStart) / segLen));
+    const t = Math.max(0, Math.min(1, (s - segStart) / segLen));
     const a = this.coords[lo];
     const b = this.coords[lo + 1];
 
-    const lng = a[0] + (b[0] - a[0]) * t;
-    const lat = a[1] + (b[1] - a[1]) * t;
+    return {
+      lng: a[0] + (b[0] - a[0]) * t,
+      lat: a[1] + (b[1] - a[1]) * t,
+      bearing: bearingDegrees(a[0], a[1], b[0], b[1]),
+    };
+  }
 
-    // Smooth tangent using ±6m lookahead window
-    const bearing = bearingDegrees(a[0], a[1], b[0], b[1]);
-    return { lng, lat, bearing };
+  /**
+   * Sample smooth [lng, lat, bearing] at distance `s` meters along the curved track.
+   * Extrapolates cleanly past endpoints and smooths tangent over ±chordMeters.
+   */
+  sampleAt(s: number, fallbackBearing = 0, dir: 1 | -1 = 1, chordMeters = 9): TrackPose {
+    const pos = this.sampleRaw(s, fallbackBearing);
+    if (this.totalMeters < 4) {
+      return {
+        lng: pos.lng,
+        lat: pos.lat,
+        bearing: dir === 1 ? pos.bearing : (pos.bearing + 180) % 360,
+      };
+    }
+    const pBack = this.sampleRaw(s - chordMeters, pos.bearing);
+    const pFwd = this.sampleRaw(s + chordMeters, pos.bearing);
+    const chord =
+      haversineMeters(pBack.lng, pBack.lat, pFwd.lng, pFwd.lat) > 0.5
+        ? bearingDegrees(pBack.lng, pBack.lat, pFwd.lng, pFwd.lat)
+        : pos.bearing;
+    return {
+      lng: pos.lng,
+      lat: pos.lat,
+      bearing: dir === 1 ? chord : (chord + 180) % 360,
+    };
   }
 
   /** Return a GeoJSON LineString slice [fromS .. toS] for the Tesla FSD forward path ribbon */
-  sliceGeoJSON(fromS: number, toS: number, stepMeters = 25): [number, number][] {
+  sliceGeoJSON(fromS: number, toS: number, stepMeters = 28): [number, number][] {
     const pts: [number, number][] = [];
-    const start = Math.max(0, Math.min(this.totalMeters, fromS));
-    const end = Math.max(0, Math.min(this.totalMeters, toS));
-    if (Math.abs(end - start) < 1) return pts;
-    const dir = end >= start ? 1 : -1;
-    const len = Math.abs(end - start);
-    const steps = Math.max(2, Math.min(60, Math.ceil(len / stepMeters)));
+    const len = Math.abs(toS - fromS);
+    if (len < 1) return pts;
+    const dir = toS >= fromS ? 1 : -1;
+    const steps = Math.max(2, Math.min(48, Math.ceil(len / stepMeters)));
     for (let i = 0; i <= steps; i++) {
-      const s = start + dir * (len * (i / steps));
-      const p = this.sampleAt(s);
+      const p = this.sampleRaw(fromS + dir * (len * (i / steps)));
       pts.push([p.lng, p.lat]);
     }
     return pts;
@@ -166,15 +242,9 @@ export function buildTangentLine(
   lng: number,
   lat: number,
   bearingDeg: number,
-  halfLenMeters = 1000,
+  halfLenMeters = 2000,
 ): [number, number][] {
-  const rad = bearingDeg * DEG2RAD;
-  const dLat = (Math.cos(rad) * halfLenMeters) / EARTH_RADIUS_M * RAD2DEG;
-  const dLng =
-    (Math.sin(rad) * halfLenMeters) / (EARTH_RADIUS_M * Math.cos(lat * DEG2RAD)) * RAD2DEG;
-  return [
-    [lng - dLng, lat - dLat],
-    [lng, lat],
-    [lng + dLng, lat + dLat],
-  ];
+  const back = offsetLngLat(lng, lat, bearingDeg, -halfLenMeters);
+  const fwd = offsetLngLat(lng, lat, bearingDeg, halfLenMeters);
+  return [back, [lng, lat], fwd];
 }

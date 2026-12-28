@@ -188,6 +188,24 @@ input[type='range'].timeline-scrubber::-moz-range-thumb {
   border-radius: 12px !important;
   overflow: hidden;
 }
+.maplibregl-ctrl-bottom-right {
+  bottom: 112px !important;
+  right: 8px !important;
+  z-index: 20 !important;
+  transition: bottom 0.2s ease;
+}
+.smt-has-card .maplibregl-ctrl-bottom-right {
+  bottom: 248px !important;
+}
+@media (min-width: 640px) {
+  .maplibregl-ctrl-bottom-right {
+    bottom: 92px !important;
+    right: 12px !important;
+  }
+  .smt-has-card .maplibregl-ctrl-bottom-right {
+    bottom: 226px !important;
+  }
+}
 .maplibregl-ctrl-group button {
   color: #e2e8f0 !important;
 }
