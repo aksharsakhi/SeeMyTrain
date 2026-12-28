@@ -39,8 +39,8 @@ interface RealMapEngineProps {
   onPickTrain: (train: LiveMapTrain) => void;
 }
 
-const EOX_SATELLITE_TILES = [
-  'https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2021_3857/default/g/{z}/{y}/{x}.jpg',
+const ESRI_SATELLITE_TILES = [
+  'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
 ];
 const TERRARIUM_DEM_TILES = [
   'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png',
@@ -74,10 +74,10 @@ function buildMapStyle(mode: MapStyleMode, showBuildings3D: boolean): StyleSpeci
   if (isSat) {
     sources.satellite = {
       type: 'raster',
-      tiles: EOX_SATELLITE_TILES,
+      tiles: ESRI_SATELLITE_TILES,
       tileSize: 256,
-      maxzoom: 14,
-      attribution: '© EOxCloudless Sentinel-2',
+      maxzoom: 18,
+      attribution: '© Esri · Maxar · Earthstar Geographics',
     };
   }
 
@@ -191,7 +191,7 @@ function buildMapStyle(mode: MapStyleMode, showBuildings3D: boolean): StyleSpeci
     },
   });
 
-  // OpenMapTiles railways (crisp ballast line beneath Loko physical rail vector tiles!)
+  // OpenMapTiles railways (subtle guide at regional zoom; fades back at street zoom so HD satellite rails shine!)
   layers.push({
     id: 'osm-rail-base',
     type: 'line',
@@ -200,8 +200,8 @@ function buildMapStyle(mode: MapStyleMode, showBuildings3D: boolean): StyleSpeci
     minzoom: 6,
     filter: ['==', ['get', 'class'], 'rail'],
     paint: {
-      'line-color': isSat ? '#334155' : isStreet ? '#475569' : 'rgba(148,197,255,0.26)',
-      'line-width': ['interpolate', ['linear'], ['zoom'], 6, 0.8, 14, 3.0, 17, 5.2],
+      'line-color': isSat ? 'rgba(203,213,225,0.28)' : isStreet ? '#475569' : 'rgba(148,197,255,0.24)',
+      'line-width': ['interpolate', ['linear'], ['zoom'], 6, 0.8, 13, 2.2, 17, 1.4],
     },
   });
 
@@ -217,33 +217,31 @@ function buildMapStyle(mode: MapStyleMode, showBuildings3D: boolean): StyleSpeci
     },
     paint: {
       'line-color': isSat ? '#fb923c' : isStreet ? '#0f172a' : '#38bdf8',
-      'line-opacity': isSat ? 0.72 : isStreet ? 0.65 : 0.42,
-      'line-width': ['interpolate', ['linear'], ['zoom'], 5, 0.55, 9, 1.15, 14, 2.4, 17, 3.4],
+      'line-opacity': isSat
+        ? ['interpolate', ['linear'], ['zoom'], 6, 0.72, 14, 0.45, 17, 0.2]
+        : isStreet
+          ? 0.65
+          : 0.42,
+      'line-width': ['interpolate', ['linear'], ['zoom'], 5, 0.55, 9, 1.15, 14, 2.0, 17, 1.6],
     },
   });
 
-  // REAL 3D EXTRUDED OPENSTREETMAP BUILDINGS!
+  // REAL 3D EXTRUDED OPENSTREETMAP BUILDINGS (cleanly filtered & subtle so station yards stay clear!)
   if (showBuildings3D) {
     layers.push({
       id: 'buildings-3d',
       type: 'fill-extrusion',
       source: 'openmaptiles',
       'source-layer': 'building',
-      minzoom: 13,
-      filter: ['!', ['has', 'hide_3d']],
+      minzoom: 13.5,
+      filter: [
+        'all',
+        ['!', ['has', 'hide_3d']],
+        ['>=', ['coalesce', ['get', 'render_height'], 0], 5],
+      ],
       paint: {
         'fill-extrusion-color': isSat
-          ? [
-              'interpolate',
-              ['linear'],
-              ['coalesce', ['get', 'render_height'], 8],
-              0,
-              '#475569',
-              18,
-              '#64748b',
-              50,
-              '#94a3b8',
-            ]
+          ? '#94a3b8'
           : isStreet
             ? '#cbd5e1'
             : [
@@ -257,9 +255,9 @@ function buildMapStyle(mode: MapStyleMode, showBuildings3D: boolean): StyleSpeci
                 60,
                 '#2d63b8',
               ],
-        'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 9],
+        'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 8],
         'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
-        'fill-extrusion-opacity': isSat ? 0.78 : isStreet ? 0.85 : 0.82,
+        'fill-extrusion-opacity': isSat ? 0.36 : isStreet ? 0.72 : 0.78,
       },
     });
   }
@@ -564,18 +562,18 @@ export function RealMapEngine({
     const attachDynamicLayers = () => {
       addTrainIcons(map);
 
-      // Enable real 3D DEM terrain + atmospheric horizon sky!
+      // Enable true 1:1 3D DEM terrain + atmospheric horizon sky!
       if (map.getSource('terrain-dem')) {
-        map.setTerrain({ source: 'terrain-dem', exaggeration: 1.25 });
+        map.setTerrain({ source: 'terrain-dem', exaggeration: 1.0 });
       }
       try {
         map.setSky({
-          'sky-color': mapStyle === 'radar' ? '#040a1d' : '#1e5aa8',
-          'sky-horizon-blend': 0.5,
-          'horizon-color': mapStyle === 'radar' ? '#0e2859' : '#93c5fd',
+          'sky-color': mapStyle === 'radar' ? '#040b1f' : '#2b6cb0',
+          'sky-horizon-blend': 0.55,
+          'horizon-color': mapStyle === 'radar' ? '#0f2858' : '#b7d5f6',
           'horizon-fog-blend': 0.45,
-          'fog-color': mapStyle === 'radar' ? '#081838' : '#b8d4f0',
-          'fog-ground-blend': 0.3,
+          'fog-color': mapStyle === 'radar' ? '#081838' : '#c8ddf5',
+          'fog-ground-blend': 0.28,
         });
       } catch {
         // ignore if sky not supported on GPU
@@ -638,7 +636,7 @@ export function RealMapEngine({
         });
       }
 
-      // Route stops
+      // Route stops (hide close-up so station dot never covers the 3D train!)
       if (!map.getSource('selected-stops')) {
         map.addSource('selected-stops', {
           type: 'geojson',
@@ -648,8 +646,9 @@ export function RealMapEngine({
           id: 'selected-stops-dots',
           type: 'circle',
           source: 'selected-stops',
+          maxzoom: 14.2,
           paint: {
-            'circle-radius': ['interpolate', ['linear'], ['zoom'], 5, 3, 14, 6],
+            'circle-radius': ['interpolate', ['linear'], ['zoom'], 5, 3, 13, 5.5],
             'circle-color': '#f8fafc',
             'circle-stroke-color': '#0284c7',
             'circle-stroke-width': 2,
@@ -660,6 +659,7 @@ export function RealMapEngine({
           type: 'symbol',
           source: 'selected-stops',
           minzoom: 6,
+          maxzoom: 14.2,
           layout: {
             'text-field': ['get', 'code'],
             'text-font': ['Noto Sans Regular'],
@@ -838,12 +838,12 @@ export function RealMapEngine({
         };
 
     const preset: Record<Exclude<CameraMode, 'map'>, { zoom: number; pitch: number; bearingOffset: number }> = {
-      chase: { zoom: 17.1, pitch: 66, bearingOffset: 16 },
-      front: { zoom: 18.2, pitch: 76, bearingOffset: 0 },
-      side: { zoom: 17.0, pitch: 62, bearingOffset: 76 },
-      orbit: { zoom: 16.9, pitch: 62, bearingOffset: 30 },
-      aerial: { zoom: 15.6, pitch: 44, bearingOffset: 18 },
-      closeup: { zoom: 18.1, pitch: 60, bearingOffset: 42 },
+      chase: { zoom: 16.9, pitch: 60, bearingOffset: 24 },
+      front: { zoom: 17.8, pitch: 70, bearingOffset: 0 },
+      side: { zoom: 16.8, pitch: 58, bearingOffset: 78 },
+      orbit: { zoom: 16.7, pitch: 58, bearingOffset: 30 },
+      aerial: { zoom: 15.5, pitch: 40, bearingOffset: 18 },
+      closeup: { zoom: 17.9, pitch: 56, bearingOffset: 44 },
     };
 
     const cfg = preset[cameraMode];
@@ -852,6 +852,7 @@ export function RealMapEngine({
       zoom: cfg.zoom,
       pitch: cfg.pitch,
       bearing: (pose.bearing + cfg.bearingOffset) % 360,
+      padding: { top: 96, bottom: 185, left: 0, right: 0 },
       speed: 1.45,
       curve: 1.35,
       essential: true,

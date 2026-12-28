@@ -97,7 +97,7 @@ export function App() {
   );
   const [onlyLiveGps, setOnlyLiveGps] = useState(false);
   const [mapStyle, setMapStyle] = useState<MapStyleMode>('radar');
-  const [showBuildings3D, setShowBuildings3D] = useState(true);
+  const [showBuildings3D, setShowBuildings3D] = useState(false);
   const [showRadarOverlay, setShowRadarOverlay] = useState(true);
   const [cameraMode, setCameraMode] = useState<CameraMode>('map');
 
@@ -661,7 +661,7 @@ export function App() {
             </a>
           </span>
           <span className="text-slate-500">·</span>
-          <span>© OpenStreetMap · OpenFreeMap · EOxCloudless</span>
+          <span>© Esri · OpenStreetMap · OpenFreeMap</span>
         </div>
       </footer>
 
