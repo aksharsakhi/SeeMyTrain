@@ -8,6 +8,7 @@ import {
   type TrainClassGroup,
   type TrainRouteData,
 } from '../types/railway';
+import { MOOD_PRESETS, resolveMood, type FxConfig } from '../types/fx';
 import {
   COACH_LENGTH_M,
   COUPLER_GAP_M,
@@ -45,6 +46,7 @@ interface RealMapEngineProps {
   showRadarOverlay: boolean;
   showBuildings3D: boolean;
   hasSelectedTrain: boolean;
+  fxConfig: FxConfig;
   resetSignal: number;
   onPickTrain: (train: LiveMapTrain) => void;
 }
@@ -388,6 +390,7 @@ export function RealMapEngine({
   showRadarOverlay,
   showBuildings3D,
   hasSelectedTrain,
+  fxConfig,
   resetSignal,
   onPickTrain,
 }: RealMapEngineProps) {
@@ -524,8 +527,10 @@ export function RealMapEngine({
       liveTrainNoRef.current = null;
       liveSpeedRef.current = 0;
       liveMovingRef.current = false;
-      trainLayerRef.current?.setPoses([], false);
+      trainLayerRef.current?.clearTrain();
       lastSent3DRef.current.visible = false;
+      const fsdSrc = mapRef.current?.getSource('fsd-trajectory') as maplibregl.GeoJSONSource | undefined;
+      fsdSrc?.setData({ type: 'FeatureCollection', features: [] });
       return;
     }
 
@@ -586,7 +591,47 @@ export function RealMapEngine({
     }
 
     trainLayerRef.current?.configureTrain({ trainNo, category, coachCount });
+    trainLayerRef.current?.setTelemetry({ speedKmh, isMoving: isMovingLive });
+    trainLayerRef.current?.setTrackState(splineRef.current, alongMetersRef.current, directionSignRef.current);
   }, [selectedRoute, selectedTrainLive]);
+
+  const fxConfigRef = useRef(fxConfig);
+  fxConfigRef.current = fxConfig;
+
+  useEffect(() => {
+    trainLayerRef.current?.setFxConfig(fxConfig);
+    const map = mapRef.current;
+    if (!map || !styleReadyRef.current) return;
+    // Grade ONLY the satellite basemap layer UNDERNEATH our 3D train (zero veil over bloom/headlights!)
+    try {
+      if (map.getLayer('satellite-base')) {
+        const mood = resolveMood(fxConfig.mood);
+        const preset = MOOD_PRESETS[mood];
+        const useBasemapMood =
+          cameraMode !== 'map' &&
+          hasSelectedTrain &&
+          mapStyle === 'satellite' &&
+          fxConfig.colorGrading;
+        map.setPaintProperty(
+          'satellite-base',
+          'raster-brightness-max',
+          useBasemapMood ? preset.basemapBrightnessMax : 0.98,
+        );
+        map.setPaintProperty(
+          'satellite-base',
+          'raster-saturation',
+          useBasemapMood ? preset.basemapSaturation : 0.0,
+        );
+        map.setPaintProperty(
+          'satellite-base',
+          'raster-contrast',
+          useBasemapMood ? preset.basemapContrast : 0.1,
+        );
+      }
+    } catch {
+      // ignore if style is mid-swap
+    }
+  }, [fxConfig, cameraMode, hasSelectedTrain, mapStyle, styleLoadedCount]);
 
   useEffect(() => {
     trainLayerRef.current?.setRadarVisible(showRadarOverlay);
@@ -688,14 +733,22 @@ export function RealMapEngine({
 
       try {
         const isRadar = mapStyleRef.current === 'radar';
+        const m = resolveMood(fxConfigRef.current.mood);
+        const isNight = !isRadar && m === 'night' && cameraModeRef.current !== 'map';
         map.setSky({
-          'sky-color': isRadar ? '#040b1f' : '#2b6cb0',
+          'sky-color': isRadar ? '#040b1f' : isNight ? '#050c1f' : '#2b6cb0',
           'sky-horizon-blend': 0.55,
-          'horizon-color': isRadar ? '#0f2858' : '#b7d5f6',
+          'horizon-color': isRadar ? '#0f2858' : isNight ? '#132852' : '#b7d5f6',
           'horizon-fog-blend': 0.45,
-          'fog-color': isRadar ? '#081838' : '#c8ddf5',
+          'fog-color': isRadar ? '#081838' : isNight ? '#09152e' : '#c8ddf5',
           'fog-ground-blend': 0.25,
         });
+        if (map.getLayer('satellite-base') && cameraModeRef.current !== 'map' && fxConfigRef.current.colorGrading) {
+          const p = MOOD_PRESETS[m];
+          map.setPaintProperty('satellite-base', 'raster-brightness-max', p.basemapBrightnessMax);
+          map.setPaintProperty('satellite-base', 'raster-saturation', p.basemapSaturation);
+          map.setPaintProperty('satellite-base', 'raster-contrast', p.basemapContrast);
+        }
       } catch {
         // ignore if unsupported
       }
@@ -919,6 +972,9 @@ export function RealMapEngine({
       if (e.originalEvent) g.add('zoom');
     });
     map.on('zoomend', () => g.delete('zoom'));
+    map.on('webglcontextlost', () => {
+      styleReadyRef.current = false;
+    });
     map.on('moveend', () => {
       if (farFlyActiveRef.current) {
         farFlyActiveRef.current = false;
@@ -1203,11 +1259,13 @@ export function RealMapEngine({
         if (lastSent3DRef.current.visible) {
           lastSent3DRef.current.visible = false;
           ctrl.setPoses([], false);
+          const fsdSrc = map.getSource('fsd-trajectory') as maplibregl.GeoJSONSource | undefined;
+          fsdSrc?.setData({ type: 'FeatureCollection', features: [] });
         }
         return;
       }
 
-      // Only push new poses & trigger repaint when moved, toggled, or radar pulse is active
+      // Only push new poses & trigger repaint when moved or radar toggled (stops 60Hz stationary sampleAt churn!)
       const changed =
         !lastSent3DRef.current.visible ||
         Math.abs(alongMetersRef.current - lastSent3DRef.current.along) > 0.08 ||
@@ -1217,7 +1275,7 @@ export function RealMapEngine({
       const fallbackBearing = liveBearingRef.current ?? 0;
       const poses = posesPoolRef.current;
 
-      if (changed || showRadarRef.current) {
+      if (changed) {
         const locoPose = sp.sampleAt(alongMetersRef.current, fallbackBearing, dir);
         poses[0].lng = locoPose.lng;
         poses[0].lat = locoPose.lat;
@@ -1235,6 +1293,8 @@ export function RealMapEngine({
         lastSent3DRef.current.along = alongMetersRef.current;
         lastSent3DRef.current.visible = true;
         lastSent3DRef.current.radar = showRadarRef.current;
+        ctrl.setTrackState(sp, alongMetersRef.current, dir);
+        ctrl.setTelemetry({ speedKmh: liveSpeedRef.current, isMoving: liveMovingRef.current });
         ctrl.setPoses(poses, true);
 
         // Update FSD trajectory only when train moved >= 18m (avoids WebWorker storms!)

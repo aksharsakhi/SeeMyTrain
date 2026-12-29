@@ -18,6 +18,7 @@ import {
   Rotate3d,
   Search,
   Share2,
+  Sparkles,
   TrainFront,
   Wind,
   X,
@@ -52,6 +53,7 @@ import { RealMapEngine } from './components/RealMapEngine';
 import { SearchModal } from './components/SearchModal';
 import { TrainDetailSheet } from './components/TrainDetailSheet';
 import { StationBoardSheet } from './components/StationBoardSheet';
+import { DEFAULT_FX_CONFIG, resolveMood, type FxConfig, type FxMood } from './types/fx';
 
 const ALL_CATEGORIES: TrainClassGroup[] = [
   'vande_bharat',
@@ -126,6 +128,8 @@ export function App() {
   const [mapStyle, setMapStyle] = useState<MapStyleMode>(initialIs3D ? 'satellite' : 'radar');
   const [showBuildings3D, setShowBuildings3D] = useState(false);
   const [showRadarOverlay, setShowRadarOverlay] = useState(true);
+  const [fxConfig, setFxConfig] = useState<FxConfig>(DEFAULT_FX_CONFIG);
+  const [fxOpen, setFxOpen] = useState(false);
   const [cameraMode, setCameraMode] = useState<CameraMode>(initialIs3D ? 'chase' : 'map');
   const [resetSignal, setResetSignal] = useState(0);
 
@@ -202,6 +206,7 @@ export function App() {
     setDetailErr(null);
     setDetailLoading(false);
     setDetailOpen(false);
+    setFxOpen(false);
     setCameraMode('map');
     if (resetToIndia) {
       setMapStyle('radar');
@@ -347,6 +352,16 @@ export function App() {
     },
     [],
   );
+
+  // Sync Escape key to dismiss FX popover cleanly
+  useEffect(() => {
+    if (!fxOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setFxOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [fxOpen]);
 
   // Sync deep-link query params once on mount
   useEffect(() => {
@@ -634,6 +649,7 @@ export function App() {
         showRadarOverlay={showRadarOverlay}
         showBuildings3D={showBuildings3D}
         hasSelectedTrain={Boolean(selectedTrainNo)}
+        fxConfig={fxConfig}
         resetSignal={resetSignal}
         onPickTrain={(t) =>
           selectTrain(t.trainNo, is3DView ? '3d' : 'map', {
@@ -731,6 +747,17 @@ export function App() {
             {is3DView && (
               <>
                 <button
+                  onClick={() => setFxOpen((v) => !v)}
+                  aria-label="3D Graphics FX settings"
+                  aria-expanded={fxOpen}
+                  className={`glass-pill h-9 px-2.5 rounded-full flex items-center gap-1 text-[11px] font-semibold transition cursor-pointer ${
+                    fxOpen ? 'text-amber-300 border-amber-400/55 bg-amber-500/15' : 'text-sky-200 hover:text-white'
+                  }`}
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">FX</span>
+                </button>
+                <button
                   onClick={() => setShowRadarOverlay((v) => !v)}
                   aria-label="Toggle 360° radar overlay"
                   className={`glass-pill h-9 w-9 rounded-full flex items-center justify-center transition cursor-pointer ${
@@ -765,6 +792,106 @@ export function App() {
             </button>
           </div>
         </div>
+
+        {/* Compact 3D Graphics FX Control Popover (all 12 live shaders!) */}
+        {is3DView && fxOpen && (
+          <div
+            role="dialog"
+            aria-label="3D Engine FX settings"
+            className="pointer-events-auto self-end w-full max-w-[320px] max-h-[calc(100dvh-310px)] overflow-y-auto thin-scroll glass-panel rounded-2xl p-3 text-[11px] space-y-2.5"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5 font-bold text-white">
+                <Sparkles className="h-3.5 w-3.5 text-amber-300" />
+                <span>3D Engine FX ({resolveMood(fxConfig.mood).toUpperCase()})</span>
+              </div>
+              <button
+                onClick={() => setFxOpen(false)}
+                aria-label="Close FX menu"
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1 bg-slate-950/60 p-0.5 rounded-xl border border-white/10">
+              {(['auto', 'day', 'golden', 'storm', 'night'] as FxMood[]).map((m) => (
+                <button
+                  key={m}
+                  aria-pressed={fxConfig.mood === m}
+                  onClick={() =>
+                    setFxConfig((prev) => ({
+                      ...prev,
+                      mood: m,
+                      rain: m === 'storm' ? true : resolveMood(m) === 'day' ? false : prev.rain,
+                    }))
+                  }
+                  className={`flex-1 py-1 rounded-lg capitalize font-semibold cursor-pointer transition ${
+                    fxConfig.mood === m ? 'bg-sky-500 text-white' : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              {(
+                [
+                  ['instancing', 'Track Instancing'],
+                  ['pbr', 'PBR Materials'],
+                  ['normalAlphaShadow', 'Normal + Shadow'],
+                  ['ibl', 'HDR IBL Sky'],
+                  ['rain', 'Rain Shader'],
+                  ['planarReflections', 'Reflections'],
+                  ['gpuParticles', 'GPU Particles'],
+                  ['emissive', 'Emissive Lamps'],
+                  ['hdrBloom', 'HDR Bloom'],
+                  ['volumetricLight', 'Volumetric Beam'],
+                  ['motionBlur', 'Motion Blur'],
+                  ['colorGrading', 'Color Grading'],
+                ] as [keyof FxConfig, string][]
+              ).map(([key, label]) => {
+                const on = Boolean(fxConfig[key]);
+                return (
+                  <button
+                    key={key}
+                    aria-pressed={on}
+                    onClick={() => setFxConfig((prev) => ({ ...prev, [key]: !on }))}
+                    className={`px-2 py-1 rounded-lg text-left border font-medium truncate cursor-pointer transition ${
+                      on
+                        ? 'bg-sky-500/20 border-sky-400/45 text-sky-100'
+                        : 'bg-white/5 border-white/10 text-slate-400'
+                    }`}
+                  >
+                    {on ? '● ' : '○ '}
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center justify-between pt-1 border-t border-white/10">
+              <span className="text-slate-400">Quality</span>
+              <div className="flex gap-1">
+                {(['auto', 'high', 'lite'] as const).map((q) => (
+                  <button
+                    key={q}
+                    aria-pressed={fxConfig.quality === q}
+                    onClick={() => setFxConfig((prev) => ({ ...prev, quality: q }))}
+                    className={`px-2 py-0.5 rounded-md capitalize border cursor-pointer ${
+                      fxConfig.quality === q
+                        ? 'bg-amber-500/25 text-amber-200 border-amber-400/40'
+                        : 'text-slate-400 border-transparent hover:text-white'
+                    }`}
+                  >
+                    {q}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Non-overlapping API error banner flowing cleanly below header rows */}
         {feedError && (
